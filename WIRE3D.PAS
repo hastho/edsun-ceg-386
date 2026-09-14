@@ -54,11 +54,14 @@
   arrays VXO/VYO/VZO (96 LongInt mul+div) -- DrawSphereEdges indexes
   the arrays directly.
 
-  Tilted rotation axis (24 deg, Earth-like axial lean)
+  Tilted rotation axis (double 24-deg lean)
     lon  = j*LON_STEP + SpinPhase          (Q14, 65536 = full turn)
-    VXO  = RING_R[i]*CosFP(lon) / FP_ONE
-    VYO  = (RING_Y[i]*TILT_COS - vz_loc*TILT_SIN) / FP_ONE
-    VZO  = (RING_Y[i]*TILT_SIN + vz_loc*TILT_COS) / FP_ONE
+    1. camera-ward tilt -- rotation around the screen-X axis:
+       vy1 = (RING_Y[i]*TILT_COS - vz_loc*TILT_SIN) / FP_ONE
+       VZO = (RING_Y[i]*TILT_SIN + vz_loc*TILT_COS) / FP_ONE
+    2. right lean -- rotation around the depth axis (screen plane):
+       VXO = (vx_loc*LEAN_COS + vy1*LEAN_SIN) / FP_ONE
+       VYO = (vy1*LEAN_COS - vx_loc*LEAN_SIN) / FP_ONE
   VZO >= 0 => front hemisphere => checker colour; else C_BACK.
 
   Checker colouring:  (i + j) AND 1 -> C_RED / C_WHITE.
@@ -159,9 +162,16 @@ CONST
   { Fixed-point Q14 }
   FP_ONE    = 16384;
 
-  { Tilted axis: 24-deg lean, rotation around X (Q14) }
+  { Tilted axis, step 1: 24-deg lean toward the camera,
+    rotation around the screen-X axis (Q14) }
   TILT_COS  = 14968;   { round(cos(24 deg) * 16384) }
   TILT_SIN  =  6664;   { round(sin(24 deg) * 16384) }
+
+  { Tilted axis, step 2: 24-deg lean to the right, rotation around
+    the depth axis (Q14).  Applied to the projected X/Y pair, so it
+    turns the whole ball pattern; depth VZO is unchanged. }
+  LEAN_COS  = 14968;   { round(cos(24 deg) * 16384) }
+  LEAN_SIN  =  6664;   { round(sin(24 deg) * 16384) }
 
   { Back buffer }
   PLANE_BYTES = SCR_W * SCR_H DIV 8;   { 38,400 bytes per plane }
@@ -455,6 +465,8 @@ VAR
   vx_loc   : LongInt;
   vy_loc   : LongInt;
   vz_loc   : LongInt;
+  vx_mid   : LongInt;
+  vy_mid   : LongInt;
 BEGIN
   for i := 0 to NL do
   begin
@@ -464,9 +476,14 @@ BEGIN
       lon    := Word(j * LON_STEP + Phase);
       vx_loc := (LongInt(RING_R[i]) * CosFP(lon)) DIV FP_ONE;
       vz_loc := (LongInt(RING_R[i]) * SinFP(lon)) DIV FP_ONE;
-      Vx[i * NM + j] := Integer(vx_loc);
+      { step 1: camera-ward tilt around the screen-X axis }
+      vx_mid := vx_loc;
+      vy_mid := (vy_loc * TILT_COS - vz_loc * TILT_SIN) DIV FP_ONE;
+      { step 2: lean to the right around the depth axis }
+      Vx[i * NM + j] := Integer(
+        (vx_mid * LEAN_COS + vy_mid * LEAN_SIN) DIV FP_ONE);
       Vy[i * NM + j] := Integer(
-        (vy_loc * TILT_COS - vz_loc * TILT_SIN) DIV FP_ONE);
+        (vy_mid * LEAN_COS - vx_mid * LEAN_SIN) DIV FP_ONE);
       Vz[i * NM + j] := Integer(
         (vy_loc * TILT_SIN + vz_loc * TILT_COS) DIV FP_ONE);
     end;
