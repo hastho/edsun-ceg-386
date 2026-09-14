@@ -1,0 +1,22 @@
+# ================================================================
+# WIRE3D / CEG demo project -- .gitignore
+# ================================================================
+
+# Turbo Pascal 6 distribution -- third-party Borland software,
+# not project source (2 MB+ of binaries)
+TP/
+
+# Build artifacts -- regenerable via BUILD.BAT / Makefile
+*.EXE
+*.o
+*.ppu
+*.LOG
+MYSTIFY
+ACADCEG
+CEGDEMO
+FRACTAL
+LINETEST
+RAYTEST
+WIRE3D
+CEG_DEMO
+EDP_DEMO

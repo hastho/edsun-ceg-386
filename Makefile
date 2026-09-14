@@ -1,0 +1,99 @@
+# =============================================================================
+# Makefile - Edsun CEG Demo suite
+#
+# Targets:
+#   all        - build all three demos for Linux (default)
+#   MYSTIFY    - Mystify bouncing-line CEG screensaver
+#   ACADCEG    - AutoCAD-style CAD drawing CEG demo
+#   CEGDEMO    - Full CEG showcase (lines, gradients, arc, cone)
+#   clean      - remove compiled outputs
+#
+# Linux (WSL2) build uses Free Pascal + ptcgraph (X11 window).
+# Run the resulting binary directly; a 640x480 X11 window opens.
+#   DISPLAY must be set (e.g. export DISPLAY=:0).
+#
+# DOS / Turbo Pascal build:
+#   Copy the *.PAS and CEGMODE.INC files to the DOS machine and run:
+#     TPC MYSTIFY.PAS
+#     TPC ACADCEG.PAS
+#     TPC CEGDEMO.PAS
+#     TPC FRACTAL.PAS
+#   {$MODE TP} has been deliberately removed from all source files because
+#   Turbo Pascal does not recognise it and raises a compile error.
+#   FPC compatibility mode is selected via -Mtp on the command line instead.
+#   Turbo Pascal skips the {$IFDEF FPC} blocks, activates {$IFDEF HARDWARE},
+#   and writes directly to the ADV714x CEG-DSP-DAC hardware registers.
+#
+# Free Pascal cross-compile to DOS i386 (requires ppc386 cross-compiler):
+#   fpc -Ti86 -Tgos -Pi386 MYSTIFY.PAS   (not available in this installation)
+# =============================================================================
+
+FPC     := fpc
+# -Mtp  Turbo Pascal compatibility mode (replaces {$MODE TP} which TP itself
+#        does not understand, so the directive is kept out of the source files)
+# -O2   optimise
+# -Sg   allow LABEL/GOTO (used nowhere currently, but period-authentic)
+FPCFLAGS := -O2 -Sg -Mtp
+
+SOURCES := MYSTIFY.PAS ACADCEG.PAS CEGDEMO.PAS FRACTAL.PAS CEG_DEMO.PAS EDP_DEMO.PAS LINETEST.PAS RAYTEST.PAS WIRE3D.PAS
+BINS    := MYSTIFY ACADCEG CEGDEMO FRACTAL CEG_DEMO EDP_DEMO LINETEST RAYTEST WIRE3D
+
+.PHONY: all clean
+
+all: $(BINS)
+
+MYSTIFY: MYSTIFY.PAS CEGMODE.INC
+	$(FPC) $(FPCFLAGS) MYSTIFY.PAS
+
+ACADCEG: ACADCEG.PAS CEGMODE.INC
+	$(FPC) $(FPCFLAGS) ACADCEG.PAS
+
+CEGDEMO: CEGDEMO.PAS CEGMODE.INC
+	$(FPC) $(FPCFLAGS) CEGDEMO.PAS
+
+FRACTAL: FRACTAL.PAS CEGMODE.INC
+	$(FPC) $(FPCFLAGS) FRACTAL.PAS
+
+# CEG_DEMO and EDP_DEMO are DOS-only (no IFDEF FPC path).
+# Build them with TPC via BUILD.BAT; the Linux make target is a no-op.
+CEG_DEMO:
+	@echo "CEG_DEMO.PAS: DOS/TPC only -- use BUILD.BAT under DOSBox"
+
+EDP_DEMO:
+	@echo "EDP_DEMO.PAS: DOS/TPC only -- use BUILD.BAT under DOSBox"
+
+LINETEST: LINETEST.PAS CEGMODE.INC
+	$(FPC) $(FPCFLAGS) LINETEST.PAS
+
+RAYTEST: RAYTEST.PAS CEGMODE.INC
+	$(FPC) $(FPCFLAGS) RAYTEST.PAS
+
+WIRE3D: WIRE3D.PAS CEGMODE.INC
+	$(FPC) $(FPCFLAGS) WIRE3D.PAS
+
+clean:
+	rm -f $(BINS) *.o *.ppu
+
+# ---------------------------------------------------------------------------
+# Quick run targets (require DISPLAY to be set in WSL2)
+# ---------------------------------------------------------------------------
+run: CEGDEMO
+	./CEGDEMO
+
+run-cegdemo: CEGDEMO
+	./CEGDEMO
+
+run-acadceg: ACADCEG
+	./ACADCEG
+
+run-mystify: MYSTIFY
+	./MYSTIFY
+
+run-fractal: FRACTAL
+	./FRACTAL
+
+run-raytest: RAYTEST
+	./RAYTEST
+
+run-wire3d: WIRE3D
+	./WIRE3D

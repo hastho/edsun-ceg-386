@@ -1,0 +1,451 @@
+# Edsun CEG Demo Suite
+
+Demonstration programs for the **Edsun CEG-DSP-DAC** (ADV7141 / ADV7146 / ADV7148),
+a chip that adds real-time anti-aliasing and extended colour blending to standard ISA
+VGA cards.  Based on the c't article *"Alles paletti"* by Achim Kalwa (c't 11/91) and
+the PC Magazine preview by Matthew J. Ross (PC Magazine, February 12, 1991).
+
+The code is **dual-mode**:
+
+| Platform | Compiler | Rendering |
+|---|---|---|
+| WSL2 / Linux | Free Pascal 3.x + ptcgraph | X11 window, software blend emulation |
+| Real DOS PC | Turbo Pascal 5.5 / 6.0 | Direct ADV714x hardware port writes |
+
+**Hardware validation status:** All three CEG operating modes have been confirmed
+working on real hardware (ECS 386A / Intel 386DX-25 / IIT 3C87-25 / WD90C00-JK /
+ADV7146KN50):
+
+- `CEG_DEMO.EXE` (Kasten 8, Mode C) — both lines render correctly at 640×480:
+  upper line shows standard Bresenham staircase aliasing; lower line is visibly
+  smooth via CEG Mode C real-time anti-aliasing.
+  Note: `BGIPath` must point to the directory containing `EGAVGA.BGI`.
+
+- `EDP_DEMO.EXE` (Kasten 9, Mode D+EDP) — the three-hop `EDSUNCEG` handshake
+  activates Mode D+EDP correctly; the EDP escape code `$BF` and mid-scanline RGB
+  palette reload sequence produce the red→blue gradient as described in the article.
+
+- `MYSTIFY.EXE` (Mode C, 800×600 SVGA) — Lissajous screensaver running at full
+  WD90C00 native SVGA resolution (mode `$58`, 800×600×16), with IIT 3C87
+  register banking active for Lissajous trig computation. CEG Mode C colour-to-colour
+  blending visible at every line intersection. Direct VGA Set/Reset pixel writes
+  (~50 cycles/pixel) produce smooth animation at the full frame rate of the hardware.
+
+---
+
+## Reference hardware
+
+The hardware on which this demo suite has been validated:
+
+| Component | Part | Notes |
+|---|---|---|
+| Computer | ASI / UHER brand PC (Germany) | Baby AT form factor |
+| Mainboard | ECS 386A | CS8230 chipset, no cache, 5× ISA 16-bit |
+| CPU | Intel 386DX-25 MHz | No internal cache; DRAM ~1–2 wait states |
+| FPU | IIT 3C87-25 | 387-compatible + proprietary extensions (see below) |
+| VGA controller | Western Digital WD90C00-JK | Paradise SVGA; native 800×600 support (modes $58/$5C) |
+| CEG RAM-DAC | Analog Devices ADV7146KN50 | K=PLCC-44, N=commercial temp, 50=50 MHz pixel clock |
+| Video RAM | 256 KB DRAM | Sufficient for 800×600×16 (240 KB); not for 800×600×256 (480 KB) |
+| BGI driver | `EGAVGA.BGI` | Covers modes up to 640×480; 800×600 accessed via direct BIOS |
+
+### WD90C00 SVGA controller
+
+The WD90C00 is an **SVGA chip**, not VGA-only as previously documented. It is Western
+Digital's first SVGA design (successor to the Paradise PVGA1B) and natively supports
+modes beyond 640×480 via proprietary INT 10h mode numbers:
+
+| Mode | Resolution | Colours | VRAM needed | Notes |
+|---|---|---|---|---|
+| $58 | 800×600 | 16 (planar) | 240 KB | **Works on this card** — fits 256 KB |
+| $5C | 800×600 | 256 | 480 KB | Requires 512 KB — not available on this card |
+| $5D | 1024×768 | 16 | 192 KB | Requires 55+ MHz dot clock — exceeds ADV7146KN50 |
+
+Mode `$58` is set via `INT 10h AH=0, AL=$58` — no VESA TSR required.  
+For 800×600×16 (mode `$58`): no bank switching needed — 4 planes × 100 bytes/row ×
+600 rows = 240 KB fits within the 64 KB VGA aperture per plane (60 KB/plane < 64 KB).
+
+`MYSTIFY.EXE` uses mode `$58` with direct VGA Set/Reset pixel writes (stride = 100
+bytes/row instead of 80). `EGAVGA.BGI` cannot drive mode `$58`; demos using the BGI
+(ACADCEG, CEGDEMO) fall back to 640×480.
+
+### ADV7146KN50 CEG RAM-DAC
+
+The `KN50` suffix: K = PLCC-44 package, N = commercial temperature range (0–70°C),
+50 = 50 MHz maximum pixel clock. At 800×600×56Hz the dot clock is ~36 MHz — within
+the 50 MHz limit with comfortable margin. The chip is the bottleneck for 1024×768
+(which requires ~65 MHz), not 800×600.
+
+### IIT 3C87-25 coprocessor — proprietary extensions
+
+Beyond standard Intel 387DX compatibility, the IIT 3C87 adds:
+
+**24 registers in 3 banks** (vs Intel's 8):
+- `FSBP0` (`DB $DB,$E0`) — switch active register file to bank 0
+- `FSBP1` (`DB $DB,$E1`) — switch to bank 1
+- `FSBP2` (`DB $DB,$E2`) — switch to bank 2
+- Allows keeping matrix/vector data on-chip across multiple operations,
+  eliminating memory round-trips for intermediate values
+
+**F4X4 matrix instruction** (`DB $DB,$F1`):
+- Multiplies a 4×4 matrix (in banks 1/2) by a 4×1 vector (ST0–ST3)
+- Returns result vector in ST0–ST3 in a single hardware pass
+- Designed for 3D transform pipelines (scale/rotate/translate) — the
+  core operation of CAD and early 3D rendering software circa 1990
+
+`FRACTAL.PAS` uses FSBP bank switching in the Phong shading path when
+compiled with `{$DEFINE IIT_3C87}`, keeping the surface normal vector
+in bank 1 across successive dot product calculations.
+
+**Note on software support**: The IIT extensions were rarely used in
+commercial software because developers targeted Intel hardware exclusively.
+The Panacea AutoCAD DLD driver (the primary CEG application) would have
+run in standard 387-compatible mode on this machine.
+
+## Historical background
+
+### The chip
+
+The Edsun CEG-DSP-DAC is a drop-in replacement for the standard RAMDAC fitted to
+virtually every ISA VGA card of the era (Brooktree BT471/476/478, INMOS 171/176,
+ADV471/476/478).  It is pin-compatible with those parts so the swap requires no board
+re-design.  The chip integrates two distinct components:
+
+- **DAC** — the standard digital-to-analog converter that turns palette index bytes
+  from VGA memory into the three analog voltages (R, G, B) sent to the monitor.
+- **DSP** — a separate on-board digital signal processor that intercepts the pixel
+  stream in real time and performs the anti-aliasing arithmetic before the DAC stage.
+  The DSP reads blend-ratio cue bytes that software drivers write into the normal VGA
+  frame buffer alongside the ordinary pixel data, then interpolates between two palette
+  colours at up to 32 discrete steps per pixel — all without any CPU involvement.
+
+First-generation parts (ADV7141 / ADV7146) run at **55 MHz**, supporting resolutions up
+to 800×600 and 1024×768 interlaced.  The planned 66 MHz successor was to add
+non-interlaced 1024×768.
+
+Adding the Edsun chip to an existing VGA board cost OEMs between **$15 and $60**
+versus $600–$4,000 for a dedicated true-colour workstation card with comparable colour
+capability (PC Magazine, Feb 1991).
+
+### Shipping products (early 1991)
+
+Two products were the first to reach the market with the Edsun chip, both reviewed in
+PC Magazine on February 12, 1991:
+
+**Icon PhotoBoard** ($475)
+- 16-bit ISA SVGA adapter
+- Tseng Labs ET4000 VGA controller
+- 1 MB dynamic video RAM (256 colours at SVGA resolutions)
+- Edsun RAMDAC at 55 MHz
+- Bundled CEG drivers: Lotus Symphony, Lotus 1-2-3 Release 2.x, and — most relevantly
+  for this demo suite — a **CEG display list driver (DLD) for AutoCAD** supplied by
+  **Panacea Computer Graphics Software**
+- Windows 3.0 CEG driver announced for March 1, 1991
+
+**Northgate SlimLine 386/33** ($3,349 as tested; advertised from $2,099)
+- Small-footprint 386/33 MHz PC (15" × 15" × 4.25") with integrated Super VGA
+- ATI Technologies 28800 VGA controller, 512 K video memory
+- Edsun RAMDAC at 55 MHz
+- Same CEG driver bundle as the Icon PhotoBoard
+- 14-inch Panasonic multiscanning monitor included
+- 40 MB IDE hard disk, dual high-density floppy drives, three 16-bit ISA slots
+
+The PC Magazine reviewer's verdict on AutoCAD performance:
+
+> *"video performance under AutoCAD was stunning, comparable to high-end proprietary
+> systems.  At both VGA and 800-by-600 resolutions, arcs were smooth, and lines and
+> edges were precise, making this $475 adapter a worthy competitor of dedicated graphics
+> workstations."*
+
+Other OEMs announced with Edsun product in the pipeline at the time of the review:
+Epson, Ergo, Monolithic, Orchid Technologies, and Trident Systems.
+
+### The AutoCAD driver
+
+The CEG driver for AutoCAD was not written by Edsun but by **Panacea Computer Graphics
+Software** and was described as a "display list driver (DLD)".  AutoCAD R10/R11 on DOS
+used the ADI (Autodesk Device Interface) driver architecture; the Panacea DLD slotted
+into that interface and replaced standard pixel-write calls with CEG-aware ones that
+inserted blend-cue bytes into VGA memory alongside the entity pixels.  The 10–20 %
+drawing performance overhead cited by Edsun came from this extra per-pixel cue
+generation in the driver.
+
+This demo suite (`ACADCEG.PAS`) recreates what that driver would have looked like from
+the user's perspective — the same AutoCAD R10 screen chrome, the same mechanical
+drawing content, and the same toggle between jagged and anti-aliased rendering —
+without any surviving copy of the original Panacea DLD to reference.
+
+---
+
+## Source files
+
+| File | Purpose |
+|---|---|
+| `CEGMODE.INC` | Dual-mode CEG driver (hardware port I/O + software emulator) |
+| `BIOSGRAF.INC` | BIOS pixel primitives from c't article (SetVideoMode, SetPixel) |
+| `CEG_DEMO.PAS` | Original Kalwa CEG_Demo (c't 11/91 Kasten 8) — **hardware validated** |
+| `EDP_DEMO.PAS` | Original Kalwa EDP_Demo (c't 11/91 Kasten 9) — **hardware validated** |
+| `CEGDEMO.PAS` | Info hub & launcher: 800×600 info screen + live CEG demos + menu |
+| `ACADCEG.PAS` | AutoCAD R10-style CAD demo: shaft support bracket, `A` toggles CEG |
+| `MYSTIFY.PAS` | Bouncing-line screensaver with left=aliased / right=CEG split |
+| `FRACTAL.PAS` | Mandelbrot set + raytraced spheres: CEG image colour-transition demo |
+| `art.htm` | c't 11/91 article by Achim Kalwa — primary technical reference |
+| `ceg-pc-mag.md` | PC Magazine Feb 12, 1991 preview — only known period product review |
+
+---
+
+## Building on Linux / WSL2
+
+Requirements:
+- Free Pascal 3.2+ (`fpc` package; `ptcgraph` and `ptccrt` are included)
+- An X server visible on `DISPLAY=:0` (WSLg, VcXsrv, Xming, etc.)
+
+```sh
+make        # builds MYSTIFY, ACADCEG, CEGDEMO
+```
+
+Or individually:
+
+```sh
+fpc -O2 -Sg ACADCEG.PAS
+fpc -O2 -Sg MYSTIFY.PAS
+fpc -O2 -Sg CEGDEMO.PAS
+```
+
+### Running
+
+```sh
+./CEGDEMO     # start here: 800x600 info hub + launcher (1/2/3=demos, Q=quit)
+./ACADCEG     # AutoCAD R10 CAD demo (A=toggle CEG, R=redraw, ESC=quit)
+./MYSTIFY     # bouncing-line screensaver (A=toggle CEG, ESC=quit)
+./FRACTAL     # Mandelbrot / raytracer image colour-transition demo
+```
+
+A 640×480 X11 window opens via `ptcgraph`, matching DOS VGA mode 12h exactly.
+
+### ACADCEG — screen layout
+
+Faithful AutoCAD Release 10 UI proportions (640×480 VGA, all text — no icons):
+
+```
+x 0–519   y  0–15   status bar: coordinate readout, LAYER, Ortho, Snap, MODEL
+x 0–519   y 16–399  drawing viewport (black background)
+x 520–639 y  0–399  right-side screen menu column (120 px = 15 char cells)
+x 0–639   y 400–479 command prompt area (5 text rows)
+```
+
+The screen menu shows the authentic `AutoCAD` title, `* * * *` return-to-root item,
+then all 16 root menu groups from `ACAD.MNU` (`BLOCKS  DIM:  DISPLAY  DRAW  EDIT
+INQUIRY  LAYER:  MVIEW  PLOT  SETTINGS  SURFACES  UCS:  UTILITY  ASHADE  SAVE:`), with
+`DRAW` highlighted as the active group.  Below a horizontal separator the `DRAW`
+submenu is listed (`LINE:  ARC:  CIRCLE:  POINT:  PLINE:` …).  An `EDSUN CEG ON/OFF`
+badge occupies the bottom of the column.
+
+### ACADCEG — drawing content
+
+A **shaft support bracket** in front/section view — the drawing type most representative
+of real AutoCAD mechanical work and the one that maximises diagonal line density for the
+CEG comparison.  This directly mirrors the kind of drawing the Panacea AutoCAD DLD
+would have been running against on an Icon PhotoBoard or Northgate SlimLine in 1991.
+
+| Feature | Diagonal content |
+|---|---|
+| Chamfered outer corners (×4) | 4 solid 45° diagonals |
+| 32-segment bore polygon (Ø116) | 32 short chord segments at varying angles |
+| 4×M8 bolt holes on 45° bolt circle | 4 diagonal centrelines + 4×8-segment hole polygons |
+| 45° section hatching (upper rail, lower rail, left & right wings) | ~100 parallel 45° lines |
+| Dimension arrow ticks and diagonal leader lines | 6+ angled annotation lines |
+
+With CEG **off**: the staircase aliasing on every 45° line is visible, identical to
+standard VGA without the Edsun chip.  With CEG **on**: the ADV714x blend pipeline
+(emulated in software on Linux, hardware port writes on DOS) smooths each diagonal.
+
+---
+
+### FRACTAL — CEG image colour-transition demo
+
+`FRACTAL.PAS` addresses the second capability of the Edsun chip: improving colour
+accuracy in image rendering, not just anti-aliasing geometry edges.
+
+The PC Magazine review described an Edsun image converter that pre-processed Targa
+files, embedding CEG blend-ratio bytes alongside pixel data so the ADV714x chip could
+interpolate palette colours **horizontally** in real time.  In Mode D, the chip has
+223 solid palette entries and 32 blend steps between any horizontally adjacent pair —
+effectively giving ~740,000 simultaneous colours from a 256-colour frame buffer.
+
+The demo runs in **VGA mode 13h (320×200, 256 colours)** and shows two scenes:
+
+**Scene 1 — Mandelbrot set**  
+The quintessential "386 power demo" of 1991.  191 palette entries are loaded as a
+smooth spectrum gradient (deep blue → cyan → green → yellow → red).  Without CEG, the
+discrete palette steps show as visible colour-band contour lines.  In the CEG right
+half, horizontally adjacent pixels from different colour bands receive an interpolated
+blend pixel, dissolving the hard edges into smooth gradients.
+
+**Scene 2 — Raytraced spheres**  
+Three Phong-shaded spheres with shadow casting.  The specular highlight gradient
+(dark → grey → white) is a textbook case for CEG colour-transition smoothing: without
+CEG the highlight shows discrete brightness rings; with CEG they blend continuously.
+The raytrace also demonstrates the classic 386/FPU benchmark genre of the era.
+
+**Screen layout:**
+
+```
+x   0–159   plain VGA (hard palette steps visible)
+x 160–319   CEG Mode D (horizontal colour transitions blended)
+y 184–199   status bar: scene name, CEG state, controls
+```
+
+**Controls:** `S`/`SPACE` = next scene · `A` = toggle CEG right-half ·
+`+`/`-` = zoom Mandelbrot · `C`/`D`/`W`/`X` = pan · `ESC` = quit
+
+**DOS notes:** In VGA mode 13h, `PlotPlain` writes directly to segment `$A000`
+and `PlotCEG` emits Mode D blend codes into the same VRAM.  The CEG chip reads the
+horizontal scanline stream and performs the blending in real time at DAC output,
+with no CPU involvement beyond writing the cue bytes.  The palette (indices 0–190)
+is loaded once at startup via BIOS INT 10h AX=1012h.
+
+---
+
+## Building for DOS with Turbo Pascal 5.5 / 6.0
+
+Copy `*.PAS`, `CEGMODE.INC`, and `BIOSGRAF.INC` to the DOS machine, then:
+
+```dos
+TPC CEG_DEMO.PAS
+TPC EDP_DEMO.PAS
+TPC CEGDEMO.PAS
+TPC ACADCEG.PAS
+TPC MYSTIFY.PAS
+TPC FRACTAL.PAS
+```
+
+`BUILD.BAT` compiles all six in one step (also used for automated DOSBox builds).
+
+Turbo Pascal does not define `FPC`, so `{$IFDEF FPC}` / `{$IFDEF FRONTLINUX}` blocks
+are skipped and `{$DEFINE HARDWARE}` is active.  `CEGMODE.INC` writes the three-hop
+`EDSUNCEG` handshake to ports `$03C7` / `$03C9` to activate the ADV714x chip, then
+emits raw blend codes directly to VRAM via BIOS INT 10h.
+
+Note: `{$MODE TP}` is absent from all source files (Turbo Pascal does not accept it).
+FPC compatibility mode is selected via `-Mtp` on the FPC command line instead.
+
+### Hardware validation
+
+Both original Kalwa listings have been confirmed on a real PC with an ADV714x:
+
+**`CEG_DEMO.EXE`** (Kasten 8, Mode C anti-aliasing)
+- The upper line (standard `Line()`) shows the Bresenham staircase
+- The lower line (`WriteHMix`) is visibly smooth — the ADV714x is interpolating
+  between palette colours 7 (gray) and 0 (black) in real time per pixel
+- `BGIPath` must point to the directory containing `EGAVGA.BGI`
+
+**`EDP_DEMO.EXE`** (Kasten 9, Mode D + EDP dynamic palette reload)
+- Mode D+EDP activates correctly via the `EDSUNCEG` handshake
+- EDP escape code `$BF` followed by R/G/B/address bytes in VRAM causes the
+  ADV714x DSP to reload the palette entry mid-scanline at DAC output speed
+- Produces a smooth red→blue gradient across the screen using a single
+  palette entry — exactly as Kalwa described
+
+### Required hardware
+
+Any ISA VGA card whose RAMDAC has been replaced (or was shipped from the factory
+replaced) with an Edsun CEG chip:
+
+| Original RAMDAC | CEG replacement |
+|---|---|
+| BT471, INMOS 171, ADV471 | ADV7141 (55 MHz) |
+| BT476, INMOS 176, ADV476, AV3775-50A | ADV7146 (55 MHz) |
+| BT478, ADV478 | ADV7148 (55 MHz) |
+
+Known shipping VGA cards / systems with CEG fitted from factory:
+
+| Product | VGA controller | Notes |
+|---|---|---|
+| **Icon PhotoBoard** | Tseng Labs ET4000 | $475, 1 MB DRAM, ISA 16-bit |
+| **Northgate SlimLine 386/33** | ATI 28800, 512 K | Integrated on 386/33 MHz motherboard |
+| Schneider AG VGA-AT | (various) | Mentioned in c't 11/91 as shipping with CEG |
+
+Modes used by these demos on the WD90C00 hardware:
+
+| Mode | Hex | Resolution | Colours | CEG modes | How accessed |
+|---|---|---|---|---|---|
+| VGA hi | 12h | 640×480 | 16 | C | BGI `VGAHi` |
+| VGA 256 | 13h | 320×200 | 256 | A, B, D, EDP | BIOS direct |
+| WD90C00 SVGA | 58h | 800×600 | 16 | C | BIOS `INT 10h AL=$58` |
+
+Note: 800×600×256 (mode `$5C`) requires 480 KB VRAM and is not available on
+this card's 256 KB configuration.
+
+---
+
+## CEG operating modes (quick reference)
+
+| Mode | Byte | Colours | Blend steps | Notes |
+|---|---|---|---|---|
+| None | 0 | 256 | — | standard VGA DAC, full speed |
+| A | 1 | 16 | 16 | 8-bit pixel; old colour from preceding pixel |
+| A+REP | 2 | 16 | 16 | REP: chip doubles each pixel (320×200 / low-res) |
+| A+EDP | 3 | 15 | 16 | EDP: palette reloaded from VRAM stream |
+| B | 5 | 16 | 8 | bit 4 of byte selects old/new colour explicitly |
+| C | 9 | 8 | 8 | 4-bit pixel; works in all 16-colour VGA modes |
+| D | 13 | 223 | 32 | 8-bit pixel; 792 096 simultaneous colours |
+| D+EDP | 15 | 223 | 32 | full pseudo-truecolour via dynamic palette reload |
+
+### Activation handshake (validated on real hardware)
+
+The CEG chip is activated by writing the string `EDSUNCEG` followed by the mode byte
+in three groups of three bytes to port `$03C9` (DAC data), with the DAC **read**
+address register (`$03C7`) set to `$DE` before each group:
+
+```pascal
+Port[$03C7] := $DE;  Port[$03C9] := $43; { C }  Port[$03C9] := $45; { E }  Port[$03C9] := $47; { G }
+Port[$03C7] := $DE;  Port[$03C9] := $45; { E }  Port[$03C9] := $44; { D }  Port[$03C9] := $53; { S }
+Port[$03C7] := $DE;  Port[$03C9] := $55; { U }  Port[$03C9] := $4E; { N }  Port[$03C9] := mode_byte;
+```
+
+Using the **read** port (`$03C7`) rather than the normal write port (`$03C8`) is
+intentional — it prevents accidental activation during normal palette programming.
+
+Any write to palette register 191 (`$BF`) immediately disables CEG.
+
+**Note on incorrect activation sequences circulating online:** Some sources describe
+a different sequence using `$03C8`/`$03C6` and mode bytes like `$A5`/`$5A`.
+This is **incorrect** — it does not match the Edsun ADV714x datasheet, the original
+Kalwa c't 11/91 source code (Kasten 10), or the validated hardware behaviour.
+The three-hop `EDSUNCEG` handshake above is the only correct activation method.
+
+### Mode D colour index layout (important — commonly mis-documented)
+
+| Range | Meaning |
+|---|---|
+| 0–190 | Solid palette colours |
+| 191 (`$BF`) | EDP escape code — triggers dynamic palette reload |
+| 192–223 | Blend codes: `new_fraction = (224 – code) / 32` |
+| 224–255 | Solid palette colours (continued) |
+
+Some sources incorrectly state "0–223 = solid, 224–255 = blend codes". This is wrong.
+The actual layout above comes directly from the c't 11/91 article (Kasten 5) and has
+been validated on real ADV7146KN50 hardware.
+
+### Software blend formulas (from Kalwa c't 11/91)
+
+- **Mode C** codes 8–15: `new_fraction = (46 – 2 × code) / 32`
+  (code 8 ≈ 94 % new colour, code 15 = 50 %, 8 discrete steps)
+- **Mode D** codes 192–223: `new_fraction = (224 – code) / 32`
+  (code 192 = 100 % new, code 223 ≈ 3 % new, 32 discrete steps)
+
+Performance note: the Panacea AutoCAD driver, and CEG drivers generally, added
+approximately **10–20 % overhead** to graphics drawing throughput versus native VGA,
+per Edsun Laboratories (PC Magazine, Feb 1991).  Compatibility mode (CEG disabled)
+restores full speed.
+
+---
+
+## References
+
+- Achim Kalwa, *"Alles paletti — Mehr als 700 000 Farben auf VGA-Karte mit CEG-Chip"*,
+  c't 11/91 (`art.htm` in this repository)
+- Matthew J. Ross, *"Northgate, Icon Feature Edsun Continuous Edge Graphics"*,
+  PC Magazine, February 12, 1991, pp. 189–190 (`ceg-pc-mag.md` in this repository)
+- Analog Devices ADV7141 / ADV7146 / ADV7148 datasheets
+- Edsun Laboratories CEG-DSP-DAC application notes
