@@ -55,13 +55,19 @@
   the arrays directly.
 
   Tilted rotation axis (23 deg, Earth-like -- original Amiga demo)
-    VXO = RING_R[i]*MER_COS[jj] / FP_ONE
-    VYO = (RING_Y[i]*TILT_COS - vz_loc*TILT_SIN) / FP_ONE
-    VZO = (RING_Y[i]*TILT_SIN + vz_loc*TILT_COS) / FP_ONE
+    lon  = j*LON_STEP + SpinPhase          (Q14, 65536 = full turn)
+    VXO  = RING_R[i]*CosFP(lon) / FP_ONE
+    VYO  = (RING_Y[i]*TILT_COS - vz_loc*TILT_SIN) / FP_ONE
+    VZO  = (RING_Y[i]*TILT_SIN + vz_loc*TILT_COS) / FP_ONE
   VZO >= 0 => front hemisphere => checker colour; else C_BACK.
 
-  Checker colouring:  (i + j + SpinJ) AND 1 -> C_RED / C_WHITE.
-  SpinJ advances by 1 per frame -> pattern revolves around Y axis.
+  Checker colouring:  (i + j) AND 1 -> C_RED / C_WHITE.
+  Colours are FIXED per mesh cell -- painted on the surface, they
+  rotate WITH the ball.  SpinPhase (Q14, 65536 = full turn)
+  advances 15 deg per frame (SPIN_DELTA): the meridians slide
+  continuously around the (tilted) vertical axis via the 256-entry
+  quarter-wave SIN_TAB -- true surface rotation, no 30-degree
+  aliasing, no per-frame checker flicker.
 
   Ball physics
   ------------
@@ -134,6 +140,8 @@ CONST
   NL        = 7;    { latitude bands: rings 0..NL              }
   NM        = 12;   { meridians: 0..NM-1                       }
   NV        = (NL + 1) * NM;  { total vertex count = 96        }
+  LON_STEP  = 65536 DIV NM;  { Q14 phase per meridian (30 deg) }
+  SPIN_DELTA= 65536 DIV 24;  { Q14 phase per frame (15 deg/frame: full turn in 24 frames = 2.4 s at 10 fps) }
 
   { Ball }
   R_PIX     = 150;            { radius in screen pixels         }
@@ -171,11 +179,42 @@ CONST
   RING_Y : ARRAY[0..NL] OF Integer =
     (150, 135,  94,  33, -33, -94, -135, -150);
 
-  { Meridian sin/cos tables  (j*2*pi/NM, Q14) }
-  MER_SIN : ARRAY[0..NM-1] OF Integer =
-    (0, 8192, 14189, 16384, 14189, 8192, 0, -8192, -14189, -16384, -14189, -8192);
-  MER_COS : ARRAY[0..NM-1] OF Integer =
-    (16384, 14189, 8192, 0, -8192, -14189, -16384, -14189, -8192, 0, 8192, 14189);
+  { Quarter-wave sine table, Q14 (256 entries spanning pi/2).
+    Q14 full turn = 65536 counts -> quarter = 16384 counts,
+    64 counts per entry.  index 0..255 -> sin(index*pi/512). }
+  SIN_TAB : ARRAY[0..255] OF Integer =
+    (    0,   101,   201,   302,   402,   503,   603,   704,
+       804,   904,  1005,  1105,  1205,  1306,  1406,  1506,
+      1606,  1706,  1806,  1906,  2006,  2105,  2205,  2305,
+      2404,  2503,  2603,  2702,  2801,  2900,  2999,  3098,
+      3196,  3295,  3393,  3492,  3590,  3688,  3786,  3883,
+      3981,  4078,  4176,  4273,  4370,  4467,  4563,  4660,
+      4756,  4852,  4948,  5044,  5139,  5235,  5330,  5425,
+      5520,  5614,  5708,  5803,  5897,  5990,  6084,  6177,
+      6270,  6363,  6455,  6547,  6639,  6731,  6823,  6914,
+      7005,  7096,  7186,  7276,  7366,  7456,  7545,  7635,
+      7723,  7812,  7900,  7988,  8076,  8163,  8250,  8337,
+      8423,  8509,  8595,  8680,  8765,  8850,  8935,  9019,
+      9102,  9186,  9269,  9352,  9434,  9516,  9598,  9679,
+      9760,  9841,  9921, 10001, 10080, 10159, 10238, 10316,
+     10394, 10471, 10549, 10625, 10702, 10778, 10853, 10928,
+     11003, 11077, 11151, 11224, 11297, 11370, 11442, 11514,
+     11585, 11656, 11727, 11797, 11866, 11935, 12004, 12072,
+     12140, 12207, 12274, 12340, 12406, 12472, 12537, 12601,
+     12665, 12729, 12792, 12854, 12916, 12978, 13039, 13100,
+     13160, 13219, 13279, 13337, 13395, 13453, 13510, 13567,
+     13623, 13678, 13733, 13788, 13842, 13896, 13949, 14001,
+     14053, 14104, 14155, 14206, 14256, 14305, 14354, 14402,
+     14449, 14497, 14543, 14589, 14635, 14680, 14724, 14768,
+     14811, 14854, 14896, 14937, 14978, 15019, 15059, 15098,
+     15137, 15175, 15213, 15250, 15286, 15322, 15357, 15392,
+     15426, 15460, 15493, 15525, 15557, 15588, 15619, 15649,
+     15679, 15707, 15736, 15763, 15791, 15817, 15843, 15868,
+     15893, 15917, 15941, 15964, 15986, 16008, 16029, 16049,
+     16069, 16088, 16107, 16125, 16143, 16160, 16176, 16192,
+     16207, 16221, 16235, 16248, 16261, 16273, 16284, 16295,
+     16305, 16315, 16324, 16332, 16340, 16347, 16353, 16359,
+     16364, 16369, 16373, 16376, 16379, 16381, 16383, 16384);
 
 TYPE
   TVerts    = ARRAY[0..NV - 1] OF Integer;
@@ -189,7 +228,7 @@ VAR
 
   BallX, BallY : Integer;
   VX, VY       : Integer;
-  SpinJ        : Integer;
+  SpinPhase    : Word;     { Q14 rotation phase, 65536 = full turn }
 
   { Current-frame vertex offsets from ball centre }
   VXO, VYO     : TVerts;
@@ -377,22 +416,42 @@ BEGIN
 END;
 
 { ================================================================
-  WrapMer  --  meridian index wrap-around for NM=12
+  SinFP / CosFP  --  sine and cosine from the quarter-wave table.
+  Phase: 0..65535 counts = 0..2*pi, result Q14 (-16384..16384).
+  Quarter symmetry: 65536/4 = 16384 counts per quadrant,
+  256 table entries per quadrant (16384 counts / 64 per entry).
   ================================================================ }
-FUNCTION WrapMer(j : Integer) : Integer;
+FUNCTION SinFP(Phase : Word) : Integer;
+VAR
+  Quad : Word;
+  Idx  : Word;
 BEGIN
-  if j >= NM then WrapMer := j - NM
-  else WrapMer := j;
+  Quad := Phase DIV 16384;            { 4 quadrants of 16384 counts }
+  Idx  := (Phase MOD 16384) DIV 64;   { 0..255 within quadrant      }
+  CASE Quad OF
+    0:  SinFP :=  SIN_TAB[Idx];         {   0 ..  90 deg }
+    1:  SinFP :=  SIN_TAB[255 - Idx];   {  90 .. 180 deg }
+    2:  SinFP := -SIN_TAB[Idx];         { 180 .. 270 deg }
+    3:  SinFP := -SIN_TAB[255 - Idx];   { 270 .. 360 deg }
+  END;
+END;
+
+FUNCTION CosFP(Phase : Word) : Integer;
+BEGIN
+  CosFP := SinFP(Word(Phase + 16384));
 END;
 
 { ================================================================
-  ComputeVerts  --  build vertex tables for the current spin phase
-  See header "Tilted rotation axis" for the formulas.
+  ComputeVerts  --  build vertex tables for the current spin phase.
+  Meridian j longitude = j*LON_STEP + SpinPhase (Q14 counts, 65536
+  = full turn) -- continuous rotation around the (tilted) vertical
+  axis.  See header "Tilted rotation axis" for the formulas.
   ================================================================ }
-PROCEDURE ComputeVerts(Phase : Integer;
+PROCEDURE ComputeVerts(Phase : Word;
                        VAR Vx, Vy, Vz : TVerts);
 VAR
-  i, j, jj : Integer;
+  i, j    : Integer;
+  lon     : Word;
   vx_loc   : LongInt;
   vy_loc   : LongInt;
   vz_loc   : LongInt;
@@ -402,9 +461,9 @@ BEGIN
     vy_loc := LongInt(RING_Y[i]);
     for j := 0 to NM-1 do
     begin
-      jj     := WrapMer(j + Phase);
-      vx_loc := (LongInt(RING_R[i]) * LongInt(MER_COS[jj])) DIV FP_ONE;
-      vz_loc := (LongInt(RING_R[i]) * LongInt(MER_SIN[jj])) DIV FP_ONE;
+      lon    := Word(j * LON_STEP + Phase);
+      vx_loc := (LongInt(RING_R[i]) * CosFP(lon)) DIV FP_ONE;
+      vz_loc := (LongInt(RING_R[i]) * SinFP(lon)) DIV FP_ONE;
       Vx[i * NM + j] := Integer(vx_loc);
       Vy[i * NM + j] := Integer(
         (vy_loc * TILT_COS - vz_loc * TILT_SIN) DIV FP_ONE);
@@ -415,12 +474,14 @@ BEGIN
 END;
 
 { ================================================================
-  CheckerCol  --  (i+j+Phase) parity -> C_RED or C_WHITE
+  CheckerCol  --  (i+j) parity -> C_RED or C_WHITE.
+  Colour is FIXED per mesh cell (painted on the surface) and
+  rotates WITH the ball as ComputeVerts slides the meridians.
   ================================================================ }
-FUNCTION CheckerCol(i, j, Phase : Integer) : Byte;
+FUNCTION CheckerCol(i, j : Integer) : Byte;
 BEGIN
-  if ((i + j + Phase) AND 1) = 1 then CheckerCol := C_RED
-                                  else CheckerCol := C_WHITE;
+  if ((i + j) AND 1) = 1 then CheckerCol := C_RED
+                          else CheckerCol := C_WHITE;
 END;
 
 { ================================================================
@@ -431,7 +492,6 @@ END;
   ================================================================ }
 PROCEDURE DrawSphereEdges(BX, BY : Integer;
                           VAR Vx, Vy, Vz : TVerts;
-                          Phase  : Integer;
                           Ceg    : Boolean);
 VAR
   i, j, j1 : Integer;
@@ -447,7 +507,7 @@ BEGIN
       Ax := BX + Vx[i * NM + j ];  Ay := BY - Vy[i * NM + j ];
       Ex := BX + Vx[i * NM + j1];  Ey := BY - Vy[i * NM + j1];
       if (Vz[i * NM + j] >= 0) or (Vz[i * NM + j1] >= 0) then
-        Col := CheckerCol(i, j, Phase)
+        Col := CheckerCol(i, j)
       else
         Col := C_BACK;
       BufLine(Ax, Ay, Ex, Ey, Col, Ceg);
@@ -460,7 +520,7 @@ BEGIN
       Ax := BX + Vx[ i    * NM + j];  Ay := BY - Vy[ i    * NM + j];
       Ex := BX + Vx[(i+1) * NM + j];  Ey := BY - Vy[(i+1) * NM + j];
       if (Vz[i * NM + j] >= 0) or (Vz[(i+1) * NM + j] >= 0) then
-        Col := CheckerCol(i, j, Phase)
+        Col := CheckerCol(i, j)
       else
         Col := C_BACK;
       BufLine(Ax, Ay, Ex, Ey, Col, Ceg);
@@ -563,11 +623,11 @@ BEGIN
     end;
 
     { ── Advance spin ── }
-    SpinJ := SpinJ + 1;
-    if SpinJ >= NM then SpinJ := 0;
+    SpinPhase := Word(SpinPhase + SPIN_DELTA);
+    { Word cast: 65536 counts = full turn, wraps naturally }
 
     { ── Vertex tables ── }
-    ComputeVerts(SpinJ, VXO, VYO, VZO);
+    ComputeVerts(SpinPhase, VXO, VYO, VZO);
 
 {$IFDEF HARDWARE}
     { ── Union dirty rect: old ∪ new ball ── }
@@ -580,7 +640,7 @@ BEGIN
 
     { 1. Clear + draw ball into RAM planes -- screen untouched }
     ClearDirtyRect(UX1, UY1, UX2, UY2);
-    DrawSphereEdges(BallX, BallY, VXO, VYO, VZO, SpinJ, CegOn);
+    DrawSphereEdges(BallX, BallY, VXO, VYO, VZO, CegOn);
 
     { 2. BGI floor + shadow (below the copy region) }
     DrawFloor(PrevBX, PrevBY, FALSE);
@@ -603,7 +663,7 @@ BEGIN
 
     SetCegMode(NO_CEG);
     if CegOn then SetCegMode(CEG_C);
-    DrawSphereEdges(BallX, BallY, VXO, VYO, VZO, SpinJ, CegOn);
+    DrawSphereEdges(BallX, BallY, VXO, VYO, VZO, CegOn);
 
     PrevBX := BallX;
     PrevBY := BallY;
@@ -700,9 +760,9 @@ BEGIN
   BallY  := FLOOR_Y - R_PIX;
   VX     := INIT_VX;
   VY     := INIT_VY;
-  SpinJ  := 0;
+  SpinPhase := 0;
 
-  ComputeVerts(SpinJ, VXO, VYO, VZO);
+  ComputeVerts(SpinPhase, VXO, VYO, VZO);
   PrevBX := BallX;
   PrevBY := BallY;
 
