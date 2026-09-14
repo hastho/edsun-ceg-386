@@ -66,17 +66,29 @@
   Ball physics
   ------------
   Starts at floor level with an upward kick (INIT_VY = -25).
-  Gravity = 3 px/frame^2.  Apex = 104 px above the bounce point;
-  ball top stays at y=4 (fully on screen -- no off-screen VRAM
-  writes).  Floor bounce: VY := -VY (perfectly elastic, constant
-  height).  Horizontal: constant VX, wall reflect.
+  Gravity = 3 px/frame^2.  Apex = 92 px above the floor (ball top
+  reaches y=16).  Horizontal: constant VX, wall reflect.
+
+  Energy decay and rest (by design):
+  The discrete Euler integrator + floor clamp bleed a little energy
+  at every bounce -- the outgoing speed term is never added to the
+  position, and the overshoot past the floor is clamped away.  The
+  bounce apex therefore decays (92 -> 77 -> 70 -> ... px) and after
+  ~15-20 bounces (~25 s at 10 fps) the ball settles on the floor.
+  Below contact speed 8 the remainder is discarded (VY := 0) so the
+  ball comes to a clean REST instead of a 1-3 px tremble.
+  SPACE relaunches the ball with the full kick (INIT_VY), from rest
+  or mid-air; a mid-air kick can carry the ball partly above the
+  screen top -- BufPixel clips that cleanly (no artifacts, the
+  clipped rows redraw when the ball comes back down).
 
   Shadow sits FULLY BELOW the floor line (centre y = FLOOR_Y+H):
   the ball-rect copy is clipped to y < FLOOR_Y, so the copy never
   erases shadow rows.  (The ball's bottom pole touches the floor
   line row exactly at bounce; that row is white anyway.)
 
-  Controls: A = toggle CEG   +/- = speed   R = reverse   ESC = quit
+  Controls: A = toggle CEG   SPACE = jump   +/- = speed
+            R = reverse   ESC = quit
   On `A`: the old ball is instantly blanked by clear+copy of its
   own dirty rect (no 1-frame palette flash of stray blend codes).
 
@@ -129,7 +141,8 @@ CONST
   WALL_L    = R_PIX + 18;     { left wall x for ball centre     }
   WALL_R    = SCR_W - R_PIX - 18; { right wall x                }
   GRAVITY   = 3;              { px/frame^2 downward             }
-  INIT_VY   = -25;            { apex = 625/6 = 104 px: top at y=4 }
+  INIT_VY   = -25;            { launch kick: apex = 92 px above floor }
+  REST_VY   = 8;              { contact speed below this -> ball rests }
   INIT_VX   = 7;              { horizontal speed (px/frame)     }
 
   { Bottom label row }
@@ -500,7 +513,7 @@ BEGIN
     OutTextXY(SCR_W DIV 2, LABEL_Y + 2, 'CEG ANTI-ALIAS OFF');
   end;
   SetColor(C_WHITE);
-  OutTextXY(SCR_W DIV 2, LABEL_Y + 12, 'A=toggle  +/-=speed  R=reverse  ESC=quit');
+  OutTextXY(SCR_W DIV 2, LABEL_Y + 12, 'A=toggle  SPACE=jump  +/-=speed  R=reverse  ESC=quit');
 END;
 
 { ================================================================
@@ -541,7 +554,12 @@ BEGIN
     if BallY >= FLOOR_Y - R_PIX then
     begin
       BallY := FLOOR_Y - R_PIX;
-      if VY > 0 then VY := -VY;   { perfectly elastic }
+      { Discrete integration + clamp bleed energy every bounce --
+        the ball settles after ~15-20 bounces.  Below REST_VY the
+        remainder is discarded so it rests cleanly (no 1-3 px
+        tremble).  SPACE relaunches with the full kick. }
+      if VY < REST_VY then VY := 0
+      else VY := -VY;
     end;
 
     { ── Advance spin ── }
@@ -618,7 +636,7 @@ BEGIN
 {$ENDIF}
                    StatusText;
                  end;
-        '+':     begin if Abs(VX) < 24 then if VX >= 0 then VX := VX + 2 else VX := VX - 2; end;
+        ' ':     VY := -INIT_VY;    { SPACE: jump again (rest or mid-air) }
         '-':     begin if Abs(VX) > 2  then if VX >= 0 then VX := VX - 2 else VX := VX + 2; end;
         'r','R': VX := -VX;
       end;
