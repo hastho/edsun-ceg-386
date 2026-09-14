@@ -54,7 +54,7 @@
   arrays VXO/VYO/VZO (96 LongInt mul+div) -- DrawSphereEdges indexes
   the arrays directly.
 
-  Tilted rotation axis (23 deg, Earth-like -- original Amiga demo)
+  Tilted rotation axis (24 deg, Earth-like axial lean)
     lon  = j*LON_STEP + SpinPhase          (Q14, 65536 = full turn)
     VXO  = RING_R[i]*CosFP(lon) / FP_ONE
     VYO  = (RING_Y[i]*TILT_COS - vz_loc*TILT_SIN) / FP_ONE
@@ -159,9 +159,9 @@ CONST
   { Fixed-point Q14 }
   FP_ONE    = 16384;
 
-  { Tilted axis: 23-deg rotation around X (Q14) }
-  TILT_COS  = 15082;   { round(cos(23 deg) * 16384) }
-  TILT_SIN  =  6402;   { round(sin(23 deg) * 16384) }
+  { Tilted axis: 24-deg lean, rotation around X (Q14) }
+  TILT_COS  = 14968;   { round(cos(24 deg) * 16384) }
+  TILT_SIN  =  6664;   { round(sin(24 deg) * 16384) }
 
   { Back buffer }
   PLANE_BYTES = SCR_W * SCR_H DIV 8;   { 38,400 bytes per plane }
