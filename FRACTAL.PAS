@@ -87,12 +87,21 @@ CONST
   M_VESA_32BPP = $10F;
   {$ENDIF}
 
-  { CEG Mode D row-encoder segment length.  Each segment is
-    encoded as one CegHLine call: 2 setup pixels (old solid +
-    new suppressed) + (SEG_LEN-2) blend codes.  Smaller SEG_LEN
-    = better ramp accuracy, fewer blend codes per segment.
-    SEG_LEN=4 gives 2 solids + 2 blends per 4-pixel segment. }
-  SEG_LEN = 4;
+  { CEG Mode D adaptive row encoder parameters.
+    MAX_SMOOTH_DIFF: adjacent pixels whose palette indices differ
+      by at most this many entries are considered a "smooth run"
+      and encoded with blend codes (CegHLine).  Larger values blend
+      over more detail; smaller values use more solids.
+    MIN_BLEND_RUN:  minimum run length (in pixels) for blending to
+      be worthwhile.  Each CegHLine needs 2 setup pixels (old solid
+      + new suppressed) before any blend codes, so runs shorter
+      than this are written as exact solids (detail preserved).
+    MAX_SMOOTH_DIFF = 3: allows slight color steps within a blend
+      run; the endpoints still bracket the run's color range.
+    MIN_BLEND_RUN   = 5: 2 setup + 3 blends minimum; shorter runs
+      are all-solids (fine detail, thin tendrils, set edges). }
+  MAX_SMOOTH_DIFF = 3;
+  MIN_BLEND_RUN   = 5;
 
 { ---------------------------------------------------------------
   Colour ramp: 7 perceptual stops (dark blue -> deep blue ->
@@ -268,34 +277,36 @@ BEGIN
 END;
 
 {---------------------------------------------------------------
-  RenderMandelbrot - CEG Mode D row encoder (zero-expansion).
+  RenderMandelbrot - CEG Mode D adaptive row encoder.
 
   For each scanline:
     1. Compute mu -> palette index for all 320 source pixels
        into a row buffer.
-    2. Divide the row into SEG_LEN-pixel segments.  Encode each
-       segment as one CegHLine call: solid old at seg_start,
-       solid new at seg_start+1 (suppressed by the DAC), then
-       (SEG_LEN-2) blend codes interpolating old -> new.
+    2. Scan the row for "smooth runs" (maximal sequences where
+       adjacent pixels differ by <= MAX_SMOOTH_DIFF palette
+       entries) vs "detail edges" (sharp color jumps).
+    3. Smooth runs >= MIN_BLEND_RUN pixels: encode as CegHLine
+       blend (old solid + new suppressed + mix codes).  The
+       blend interpolates the run's endpoints, producing
+       intermediate shades beyond the 256-entry palette.
+    4. Short runs and detail edges: write exact solids via
+       CegSetPixel.  Fine tendrils, set-boundary edges, and
+       rapid oscillations are preserved pixel-accurately.
 
-  The blend codes (192-223) are the actual CEG Mode D opcodes
-  written to VRAM on hardware.  In the FPC preview the rasterizer
-  computes each blend as (B*Mix + A*(31-Mix) + 16)/31 and emits
-  a true-colour pixel -- showing more shades than the 256-entry
-  palette can hold.
+  This adaptive approach keeps the smooth gradient quality of
+  blend encoding while preserving fine fractal detail that a
+  fixed-length segment encoder would smear.
 
-  Zero-expansion: 1 VRAM byte per source pixel (320 per row),
-  no doubling.  The 2-pixel CegHLine setup per segment is the
-  only overhead; with SEG_LEN=4 that's 50% solids, 50% blends.
+  Zero-expansion: 1 VRAM byte per source pixel (320 per row).
 ---------------------------------------------------------------}
 PROCEDURE RenderMandelbrot;
 VAR
-  PX, PY : Integer;
-  CX, CY : TFloat;
-  Mu     : TFloat;
-  Idx    : ARRAY[0..SCR_W - 1] OF Byte;
-  SegStart, SegEnd : Integer;
-  PrevEndCol : Byte;
+  PX, PY   : Integer;
+  CX, CY   : TFloat;
+  Mu       : TFloat;
+  Idx      : ARRAY[0..SCR_W - 1] OF Byte;
+  RunStart, RunEnd, RunLen : Integer;
+  X        : Integer;
 BEGIN
   for PY := 0 to DRAW_H - 1 do
   begin
@@ -309,20 +320,28 @@ BEGIN
       Idx[PX] := MuToCol(Mu);
     end;
 
-    { Encode the row as CegHLine segments }
-    SegStart := 0;
-    PrevEndCol := Idx[0];
-    while SegStart < SCR_W do
+    { Adaptive encode: smooth runs -> blends, detail -> solids }
+    PX := 0;
+    while PX < SCR_W do
     begin
-      SegEnd := SegStart + SEG_LEN - 1;
-      if SegEnd >= SCR_W then SegEnd := SCR_W - 1;
+      RunStart := PX;
+      { Extend the run while adjacent pixels are "smooth" }
+      while (PX + 1 < SCR_W) and
+            (Abs(Idx[PX + 1] - Idx[PX]) <= MAX_SMOOTH_DIFF) do
+        Inc(PX);
+      RunEnd := PX;
+      RunLen := RunEnd - RunStart + 1;
 
-      { CegHLine interpolates from the previous segment's end
-        colour to this segment's end colour, producing a
-        continuous gradient across segment boundaries. }
-      CegHLine(SegStart, SegEnd, PY, PrevEndCol, Idx[SegEnd]);
-      PrevEndCol := Idx[SegEnd];
-      SegStart := SegEnd + 1;
+      if RunLen >= MIN_BLEND_RUN then
+        { Smooth gradient: blend old -> new across the run.
+          CegHLine writes [old solid][new suppressed] + mix codes. }
+        CegHLine(RunStart, RunEnd, PY, Idx[RunStart], Idx[RunEnd])
+      else
+        { Detail edge or short run: write exact solids }
+        for X := RunStart to RunEnd do
+          CegSetPixel(X, PY, Idx[X]);
+
+      Inc(PX);
     end;
   end;
 END;
