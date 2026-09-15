@@ -31,7 +31,16 @@
   4  /  6     pan left / right
   8  /  2     pan up / down
   R           redraw
+  M           bench: re-render (render time shown in status bar)
+  A           audit: Mode D encoder oracle (maxima < 191, on
+              hardware also a VRAM read-back scan of the draw
+              area: blend-code count must equal the encoder's)
+  I           info: 175-entry palette ramp strip (visual palette
+              oracle) + shades used out of the 5600-shade space
   ESC         quit
+
+  Command line: FRACTAL A | I  runs the oracle once after the
+  first render (for unattended capture validation).
 
   Hardware : ECS 386A + Intel 386DX-25 + IIT 3C87-25
              WD90C00-JK VGA controller + ADV7146KN50 CEG DAC
@@ -58,7 +67,8 @@ USES
   {$IFDEF FRONTLINUX}
   cthreads,
   ptccrt,
-  ptcgraph;
+  ptcgraph,
+  SysUtils;
   {$ELSE}
   Crt,
   Dos,
@@ -148,6 +158,17 @@ VAR
   MX, MY : TFloat;
   MZoom  : TFloat;
   MaxIter : Integer;
+
+  { Bench / oracle state (stage 5) }
+  BenchSecs  : TFloat;     { last RenderMandelbrot time in seconds }
+  StatNonBlend   : LongInt; { solid codes written (incl. setup, in-set) }
+  StatBlendPixels: LongInt; { blend codes written (192..223) }
+  StatRuns       : LongInt; { blend runs encoded }
+  StatMaxSolid   : Integer; { highest solid code written, must be < 191 }
+  StatMaxPairHi  : Integer; { highest pair-"new" code, must be < 191 }
+  ShadeUsed    : ARRAY[0..RAMP_N - 1] OF SET OF Byte;  { 32 mix steps each }
+  SolidEntries : SET OF Byte;              { ramp entries used as solids }
+  OracleStr    : STRING[40];               { status bar line 2 }
 
 { ---------------------------------------------------------------
   ScrPut - bounds-checked pixel write.
@@ -354,6 +375,15 @@ VAR
   Lo       : Integer;
   PairLo, PairHi : Byte;
 BEGIN
+  { ── Oracle instrumentation: reset per frame ── }
+  StatNonBlend    := 0;
+  StatBlendPixels := 0;
+  StatRuns        := 0;
+  StatMaxSolid    := 0;
+  StatMaxPairHi   := 0;
+  SolidEntries    := [];
+  for X := 0 to RAMP_N - 1 do ShadeUsed[X] := [];
+
   for PY := 0 to DRAW_H - 1 do
   begin
     CY := MY + (PY - DRAW_H div 2) / MZoom;
@@ -387,6 +417,7 @@ BEGIN
       begin
         { In-set pixel: solid black }
         CegSetPixel(PX, PY, 0);
+        Inc(StatNonBlend);
         Inc(PX);
         Continue;
       end;
@@ -406,29 +437,148 @@ BEGIN
           Each pixel shows its exact fractional position. }
         PairLo := FIRST_RAMP + Lo;
         PairHi := PairLo + 1;
+        Inc(StatRuns);
+        if PairHi > StatMaxPairHi then StatMaxPairHi := PairHi;
 
         { Setup: solid old at RunStart, solid new (suppressed) at
           RunStart+1.  The first 2 pixels show PairLo; blends start
           at RunStart+2. }
         CegSetPixel(RunStart, PY, PairLo);
+        Inc(StatNonBlend);
         if RunLen >= 2 then
+        begin
           CegSetPixel(RunStart + 1, PY, PairHi);
+          Inc(StatNonBlend);
+        end;
         CegOldColor := PairLo;
         CegNewColor := PairHi;
 
         { Per-pixel blends with exact fractional ratio }
         for X := RunStart + 2 to RunEnd do
+        begin
           CegBlendPixel(X, PY, Fracs[X]);
+          Inc(StatBlendPixels);
+          ShadeUsed[Lo] := ShadeUsed[Lo] + [Byte(Round(Fracs[X] * 31.0))];
+        end;
       end
       else
+      begin
         { Run too short, or Lo at the top of the ramp (no pair
           possible): exact solids. }
         for X := RunStart to RunEnd do
+        begin
           CegSetPixel(X, PY, FIRST_RAMP + LowIdx[X]);
+          Inc(StatNonBlend);
+          SolidEntries := SolidEntries + [Byte(FIRST_RAMP + LowIdx[X])];
+          if FIRST_RAMP + LowIdx[X] > StatMaxSolid then
+            StatMaxSolid := FIRST_RAMP + LowIdx[X];
+        end;
+      end;
 
       Inc(PX);
     end;
   end;
+END;
+
+{ ===============================================================
+  Runtime oracles (stage 5)
+  =============================================================== }
+
+PROCEDURE DrawStatusBar; FORWARD;
+
+{---------------------------------------------------------------
+  CountShades - how many distinct states of the 5600-shade
+  space (175 entries x 32 mix codes, plus solid usage) did the
+  last frame actually use.
+---------------------------------------------------------------}
+FUNCTION CountShades : LongInt;
+VAR
+  I, B : Integer;
+  N : LongInt;
+BEGIN
+  N := 0;
+  for I := 0 to RAMP_N - 1 do
+  begin
+    for B := 0 to 31 do
+      if B in ShadeUsed[I] then Inc(N);
+    if Byte(FIRST_RAMP + I) in SolidEntries then Inc(N);
+  end;
+  CountShades := N;
+END;
+
+{---------------------------------------------------------------
+  RunAudit - Mode D encoder oracle.
+
+  Encoder-side invariants (collected during the last render):
+    - highest solid code and highest pair-"new" code must both
+      stay below 191 ($BF = EDP escape, never a colour).
+  Hardware read-back oracle (real VRAM scan of the draw area):
+    - no byte may equal 191,
+    - count of blend codes (192..223) must equal the encoder's
+      StatBlendPixels exactly,
+    - count of all other bytes must equal StatNonBlend.
+  A mismatch means encoder and DAC disagree -> FAIL.
+---------------------------------------------------------------}
+PROCEDURE RunAudit;
+VAR
+  VramBF, VramBlend, VramSolid : LongInt;
+  Ofs : Word;
+  B   : Byte;
+  OK  : Boolean;
+  S   : STRING;
+BEGIN
+  VramBF := 0;  VramBlend := 0;  VramSolid := 0;
+{$IFDEF HARDWARE}
+  { Read-back oracle: 184 rows * 320 bytes = 58880 reads }
+  for Ofs := 0 to Word(SCR_W) * Word(DRAW_H) - 1 do
+  begin
+    B := Mem[$A000 : Ofs];
+    if B = 191 then Inc(VramBF)
+    else if B >= 192 then Inc(VramBlend)
+    else Inc(VramSolid);
+  end;
+{$ENDIF}
+
+  OK := (StatMaxSolid < 191) and (StatMaxPairHi < 191);
+{$IFDEF HARDWARE}
+  if VramBF <> 0 then OK := False;
+  if VramBlend <> StatBlendPixels then OK := False;
+  if VramSolid <> StatNonBlend then OK := False;
+{$ENDIF}
+
+  if OK then
+  begin
+    Str(StatBlendPixels, S);
+    OracleStr := 'AUDIT ok  bf=0  blends:' + S;
+  end
+  else
+  begin
+    Str(VramBF, S);
+    OracleStr := 'AUDIT FAIL  bf:' + S;
+  end;
+
+  DrawStatusBar;
+END;
+
+{---------------------------------------------------------------
+  ShowRampInfo - palette oracle: draw the 175 ramp entries as a
+  1px-per-entry, 12-row strip in the top-left of the draw area.
+  On hardware this makes a wrong palette load instantly visible
+  (banding, wrong hues, black entries).  Also reports how many
+  of the 5600 shades the last frame used.
+---------------------------------------------------------------}
+PROCEDURE ShowRampInfo;
+VAR
+  I, R : Integer;
+  S    : STRING;
+BEGIN
+  for I := 0 to RAMP_N - 1 do
+    for R := 0 to 11 do
+      CegSetPixel(I, R, FIRST_RAMP + I);
+
+  Str(CountShades, S);
+  OracleStr := 'ramp:175  shades:' + S + '/5600';
+  DrawStatusBar;
 END;
 
 { ===============================================================
@@ -481,6 +631,7 @@ VAR
   ZoomStr : STRING;
   Line1   : STRING;
   ItStr   : STRING;
+  TimeStr : STRING;
 {$IFDEF HARDWARE}
   Reg     : Registers;
   FontSeg : Word;
@@ -504,25 +655,29 @@ BEGIN
   FontSeg := Reg.ES;
   FontOfs := Reg.BP;
 
-  Str(MZoom:7:1, ZoomStr);
-  Line1 := 'Mandelbrot 320x200 CEG-D  z:' + ZoomStr;
+  Str(MZoom:6:1, ZoomStr);
+  Str(MaxIter, ItStr);
+  Str(BenchSecs:5:1, TimeStr);
+  Line1 := 'Mandelbrot CEG-D z:' + ZoomStr + ' it:' + ItStr +
+           ' t:' + TimeStr + 's';
 
   VRamText(Line1, 0, R1Y, 15, FontSeg, FontOfs);
-  VRamText('+/-=zoom 8/4/6/2=pan R=redraw ESC=quit',
-           0, R2Y, 7, FontSeg, FontOfs);{$ELSE}
+  VRamText(OracleStr, 0, R2Y, 7, FontSeg, FontOfs);{$ELSE}
   SetFillStyle(SolidFill, COL_UI_BG);
   Bar(0, SY, SCR_W - 1, SCR_H - 1);
   SetColor(COL_UI_SEP);
   Line(0, SY, SCR_W - 1, SY);
   SetTextStyle(DefaultFont, HorizDir, 1);
   SetTextJustify(LeftText, TopText);
-  Str(MZoom:7:1, ZoomStr);
+  Str(MZoom:6:1, ZoomStr);
   Str(MaxIter, ItStr);
-  Line1 := 'Mandelbrot 320x200 CEG-D  z:' + ZoomStr + '  it:' + ItStr;
+  Str(BenchSecs:5:1, TimeStr);
+  Line1 := 'Mandelbrot CEG-D z:' + ZoomStr + ' it:' + ItStr +
+           ' t:' + TimeStr + 's';
   SetColor(COL_UI_WHITE);
   OutTextXY(0, R1Y, Line1);
   SetColor(COL_UI_LGRAY);
-  OutTextXY(0, R2Y, '+/-=zoom 8/4/6/2=pan R=redraw ESC=quit');
+  OutTextXY(0, R2Y, OracleStr);
 {$ENDIF}
 END;
 
@@ -534,6 +689,11 @@ PROCEDURE RenderScene;
 {$IFDEF HARDWARE}
 VAR
   Ofs : Word;
+  TH, TM, TS, THS : Word;
+  T0, T1, TD : LongInt;
+{$ELSE}
+VAR
+  T0 : TDateTime;
 {$ENDIF}
 BEGIN
 {$IFDEF HARDWARE}
@@ -545,7 +705,28 @@ BEGIN
   Bar(0, 0, SCR_W - 1, DRAW_H - 1);
 {$ENDIF}
 
+  { ── Bench: time the Mandelbrot + encoder pass only ── }
+{$IFDEF FRONTLINUX}
+  T0 := Now;
+{$ELSE}
+  GetTime(TH, TM, TS, THS);
+  T0 := (LongInt(TH) * 3600 + TM * 60 + TS) * 100 + THS;
+{$ENDIF}
+
   RenderMandelbrot;
+
+{$IFDEF FRONTLINUX}
+  BenchSecs := (Now - T0) * 86400.0;
+{$ELSE}
+  GetTime(TH, TM, TS, THS);
+  T1 := (LongInt(TH) * 3600 + TM * 60 + TS) * 100 + THS;
+  TD := T1 - T0;
+  if TD < 0 then TD := TD + 8640000;   { midnight wrap }
+  BenchSecs := TD / 100.0;
+{$ENDIF}
+
+  { Oracle line 2 resets to key help on every new frame }
+  OracleStr := 'M=bench A=audit I=info 8/4/6/2 R ESC';
   DrawStatusBar;
 END;
 
@@ -591,7 +772,7 @@ BEGIN
   { FPC preview: VESA 320x200x32bpp (DirectColor).
     The true-colour rasterizer needs > 256 colours to emulate
     the CEG DAC's per-pixel blending. }
-  WindowTitle := 'FRACTAL v2 stage3 CEG-D  320x200  ADV7146';
+  WindowTitle := 'FRACTAL v2 stage5 CEG-D  320x200  ADV7146';
   GraphDriver := VESA;
   GraphMode   := M_VESA_32BPP;
   InitGraph(GraphDriver, GraphMode, '');
@@ -603,7 +784,7 @@ BEGIN
   end;
   Str(GetMaxX + 1, ResStrX);
   Str(GetMaxY + 1, ResStrY);
-  WindowTitle := 'FRACTAL stage3 CEG-D  ' + ResStrX + 'x' + ResStrY;
+  WindowTitle := 'FRACTAL stage5 CEG-D  ' + ResStrX + 'x' + ResStrY;
 {$ENDIF}
 
   LoadCegPalette;
@@ -613,8 +794,17 @@ BEGIN
   MY      :=  0.0;
   MZoom   := 120.0;   { 120 px/unit: full set visible at 320x184 }
   MaxIter := 96;      { grows with zoom, floor 96 cap 384 }
+  BenchSecs := 0.0;
+  OracleStr := 'M=bench A=audit I=info 8/4/6/2 R ESC';
 
   RenderScene;
+
+  { Unattended oracle validation: FRACTAL A | I }
+  if ParamCount >= 1 then
+    case UpCase(ParamStr(1)[1]) of
+      'A': RunAudit;
+      'I': ShowRampInfo;
+    end;
 
   Ch := #0;
   repeat
@@ -623,6 +813,9 @@ BEGIN
       Ch := ReadKey;
       case UpCase(Ch) of
         'R': RenderScene;
+        'M': RenderScene;   { bench: RenderScene is timed }
+        'A': RunAudit;
+        'I': ShowRampInfo;
         '+', '=':
           begin
             MZoom := MZoom * 2.0;
