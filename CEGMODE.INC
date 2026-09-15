@@ -182,6 +182,26 @@ VAR
   CegOldColor : Byte;   { Color A: "old" colour (background, in VRAM)  }
   CegNewColor : Byte;   { Color B: "new" colour (foreground, just set) }
 
+  { ── Emulation-only: virtual 256-entry palette + true-colour flag ──
+    The ADV7146 DAC computes blends from its 256-entry CLUT at the
+    display output, producing more visible colours than the 256-entry
+    palette can hold.  An 8bpp indexed ptcgraph mode cannot emulate
+    this (256 colours is a hard ceiling).  Instead the emulation path
+    runs in a 32bpp DirectColor ptcgraph mode and mirrors the DAC's
+    CLUT in these arrays; CegSetPixel computes the blend formula in
+    software and emits packed 0xRRGGBB pixels.
+
+    CegPalInit is set by CegEnsurePalInit (called lazily on first
+    CegSetPixel / CegSetPalette).  CegTrueColor reflects the active
+    ptcgraph mode: TRUE for 32bpp DirectColor (GetMaxColor > 256),
+    FALSE for 8bpp indexed (solids pass through as palette indices,
+    blends fall back to a dim low-byte approximation).             }
+  CegPalR      : ARRAY[0..255] OF Byte;
+  CegPalG      : ARRAY[0..255] OF Byte;
+  CegPalB      : ARRAY[0..255] OF Byte;
+  CegPalInit   : Boolean;
+  CegTrueColor : Boolean;
+
 {---------------------------------------------------------------
   SetCegMode  --  Activate or deactivate a CEG operating mode
 
@@ -303,6 +323,50 @@ END;
 {$ENDIF}
 
 {---------------------------------------------------------------
+  CegPackColor  --  pack 8-bit R,G,B into a 32bpp PutPixel colour
+
+  ptcgraph 32bpp (DirectColor) modes take a packed 0xRRGGBB LongInt
+  as the PutPixel colour argument.  Used by the emulation path of
+  CegSetPixel / CegBlendPixel to emit true-colour pixels that the
+  8bpp indexed modes cannot represent.
+---------------------------------------------------------------}
+FUNCTION CegPackColor(R, G, B : Byte) : LongInt;
+BEGIN
+  CegPackColor := (LongInt(R) SHL 16) OR (LongInt(G) SHL 8) OR LongInt(B);
+END;
+
+{---------------------------------------------------------------
+  CegEnsurePalInit  --  lazy one-time setup of the virtual palette
+
+  Seeds entries 0..15 from the standard VGA palette (VGA_PAL_*) and
+  zeroes 16..255; the caller fills the rest via CegSetPalette.  Also
+  probes the active ptcgraph mode so CegSetPixel knows whether to
+  emit packed-RGB PutPixels (32bpp) or palette-index PutPixels (8bpp).
+---------------------------------------------------------------}
+PROCEDURE CegEnsurePalInit;
+VAR
+  I : Integer;
+BEGIN
+  if CegPalInit then Exit;
+  for I := 0 to 255 do
+  begin
+    CegPalR[I] := 0;
+    CegPalG[I] := 0;
+    CegPalB[I] := 0;
+  end;
+  for I := 0 to 15 do
+  begin
+    CegPalR[I] := VGA_PAL_R[I];
+    CegPalG[I] := VGA_PAL_G[I];
+    CegPalB[I] := VGA_PAL_B[I];
+  end;
+  {$IFDEF EMULATION}
+  CegTrueColor := (GetMaxColor > 256);
+  {$ENDIF}
+  CegPalInit := True;
+END;
+
+{---------------------------------------------------------------
   RawSetPixel  --  Write one pixel via BIOS INT 10h AH=0Ch
 
   The value written to VRAM is interpreted by the CEG chip during
@@ -371,24 +435,25 @@ BEGIN
   {$IFDEF HARDWARE}
   RawSetPixel(X, Y, ColorIdx);
   {$ELSE}
-  { ── Emulation path ──
-    ptcgraph PutPixel(x,y,n) in 16-colour (VGAHi) mode uses n as a
-    palette index (0..15), masked with ColorMask=15.  Passing a 24-bit
-    RGB value would be masked to the low 4 bits giving the wrong index.
-    For solid pixels we pass the palette index directly.
-    For blend pixels we compute the 8-bit RGB from VGA_PAL_* and pack
-    it as (R shl 16) or (G shl 8) or B; in 8bpp mode this is masked to
-    low 4 bits giving palette index 8 (dark gray) -- an acceptable dim
-    approximation of the blend effect for the FPC emulation preview.    }
+  { ── Emulation path (true-colour rasterizer) ──
+    Mirrors the ADV7146 DAC: a 256-entry CLUT (CegPalRGB) plus the
+    datasheet blend formula (B*Mix + A*(31-Mix) + 16) / 31 computed
+    per pixel.  In a 32bpp ptcgraph mode (CegTrueColor = TRUE) the
+    result is emitted as a packed 0xRRGGBB PutPixel -- the only way to
+    show more than 256 distinct colours.  In an 8bpp indexed mode
+    solids pass through as palette indices (correct) and blends fall
+    back to the low-byte of the packed RGB (a dim approximation).    }
+  CegEnsurePalInit;
+
   if CegActive = NO_CEG then
   begin
-    { Compatibility mode: palette index pass-through }
-    if ColorIdx < 16 then
-    begin
-      CegOldColor := ColorIdx;
-      CegNewColor := ColorIdx;
-    end;
-    PutPixel(X, Y, ColorIdx);
+    { Compatibility mode: solid colour, no blending }
+    if CegTrueColor then
+      PutPixel(X, Y, CegPackColor(CegPalR[ColorIdx], CegPalG[ColorIdx], CegPalB[ColorIdx]))
+    else
+      PutPixel(X, Y, ColorIdx);
+    CegOldColor := ColorIdx;
+    CegNewColor := ColorIdx;
   end
 
   else if (CegActive = CEG_C) or (CegActive = CEG_C + REP_ON) or
@@ -397,17 +462,19 @@ BEGIN
     { Advanced-4 (Mode C): 4-bit pixel, codes 0-7 solid, 8-15 blend }
     if ColorIdx < 8 then
     begin
-      { Solid colour: write palette index directly }
+      { Solid colour }
+      if CegTrueColor then
+        PutPixel(X, Y, CegPackColor(CegPalR[ColorIdx], CegPalG[ColorIdx], CegPalB[ColorIdx]))
+      else
+        PutPixel(X, Y, ColorIdx);
       CegOldColor := ColorIdx;
       CegNewColor := ColorIdx;
-      PutPixel(X, Y, ColorIdx);
     end
     else if (ColorIdx >= 8) and (ColorIdx <= 15) then
     begin
       { Blend code: compute Mix field  [DS Table X]
-        Code 8 -> Mix=0 (100% Color A = background)
+        Code 8 -> Mix=0  (100% Color A = background)
         Code 15-> Mix=31 (100% Color B = foreground)
-        DS formula: Mix = round((Code-8) * 31 / 7)
         Integer table: 0,4,9,13,18,22,27,31 for codes 8..15. }
       case ColorIdx of
          8: Mix :=  0;
@@ -420,17 +487,19 @@ BEGIN
         else Mix := 31;  { code 15 }
       end;
       { DS formula: Output=(Color_B*Mix + Color_A*(31-Mix) + 16) / 31
-        Color A = CegOldColor (the background / Kalwa's "old")
-        Color B = CegNewColor (the foreground line / Kalwa's "new")
-        Note: Kalwa's formula uses /32 without rounding; DS uses /31
-        with +16 rounding.  Maximum channel difference: ~3 counts. }
-      R := (VGA_PAL_R[CegNewColor] * Mix +
-            VGA_PAL_R[CegOldColor] * (31 - Mix) + 16) div 31;
-      G := (VGA_PAL_G[CegNewColor] * Mix +
-            VGA_PAL_G[CegOldColor] * (31 - Mix) + 16) div 31;
-      B := (VGA_PAL_B[CegNewColor] * Mix +
-            VGA_PAL_B[CegOldColor] * (31 - Mix) + 16) div 31;
-      PutPixel(X, Y, (R SHL 16) OR (G SHL 8) OR B);
+        Color A = CegOldColor (background), Color B = CegNewColor (fg).
+        Reads from the virtual 256-entry CLUT, NOT VGA_PAL_* (which is
+        only 16 entries and would overrun for Mode D indices > 15). }
+      R := (CegPalR[CegNewColor] * Mix +
+            CegPalR[CegOldColor] * (31 - Mix) + 16) div 31;
+      G := (CegPalG[CegNewColor] * Mix +
+            CegPalG[CegOldColor] * (31 - Mix) + 16) div 31;
+      B := (CegPalB[CegNewColor] * Mix +
+            CegPalB[CegOldColor] * (31 - Mix) + 16) div 31;
+      if CegTrueColor then
+        PutPixel(X, Y, CegPackColor(R, G, B))
+      else
+        PutPixel(X, Y, (R SHL 16) OR (G SHL 8) OR B);
     end;
     { Codes > 15 in Mode C: undefined -- ignore silently }
   end
@@ -442,9 +511,13 @@ BEGIN
       192-223 blend, 191 = DPL op code (handled externally).       }
     if (ColorIdx <= 190) or (ColorIdx >= 224) then
     begin
+      { Solid colour }
+      if CegTrueColor then
+        PutPixel(X, Y, CegPackColor(CegPalR[ColorIdx], CegPalG[ColorIdx], CegPalB[ColorIdx]))
+      else
+        PutPixel(X, Y, ColorIdx);
       CegOldColor := ColorIdx;
       CegNewColor := ColorIdx;
-      PutPixel(X, Y, ColorIdx);
     end
     else if (ColorIdx >= 192) and (ColorIdx <= 223) then
     begin
@@ -453,13 +526,16 @@ BEGIN
         Code 223 -> Mix=31 (100% Color B = foreground)
         DS formula: Output=(B*Mix + A*(31-Mix) + 16) / 31          }
       Mix := ColorIdx - 192;
-      R := (VGA_PAL_R[CegNewColor] * Mix +
-            VGA_PAL_R[CegOldColor] * (31 - Mix) + 16) div 31;
-      G := (VGA_PAL_G[CegNewColor] * Mix +
-            VGA_PAL_G[CegOldColor] * (31 - Mix) + 16) div 31;
-      B := (VGA_PAL_B[CegNewColor] * Mix +
-            VGA_PAL_B[CegOldColor] * (31 - Mix) + 16) div 31;
-      PutPixel(X, Y, (R SHL 16) OR (G SHL 8) OR B);
+      R := (CegPalR[CegNewColor] * Mix +
+            CegPalR[CegOldColor] * (31 - Mix) + 16) div 31;
+      G := (CegPalG[CegNewColor] * Mix +
+            CegPalG[CegOldColor] * (31 - Mix) + 16) div 31;
+      B := (CegPalB[CegNewColor] * Mix +
+            CegPalB[CegOldColor] * (31 - Mix) + 16) div 31;
+      if CegTrueColor then
+        PutPixel(X, Y, CegPackColor(R, G, B))
+      else
+        PutPixel(X, Y, (R SHL 16) OR (G SHL 8) OR B);
     end;
     { Code 191 = DPL op code: the next 4 pixels contain a new palette
       entry.  DPL handling is the caller's responsibility; this
@@ -610,6 +686,35 @@ BEGIN
   Reg.CL := R;
   Reg.DH := B;
   Intr($10, Reg);
+  {$ENDIF}
+END;
+
+{---------------------------------------------------------------
+  CegSetPalette  --  write one 8-bit-per-channel palette entry
+
+  Index   : palette entry 0..255
+  R,G,B   : 8-bit-per-channel values (0..255)
+
+  Hardware path: shifts to 6-bit DAC values and calls CegSetRGB
+    (BIOS INT 10h AX=$1010).  Call before SetCegMode to avoid
+    touching the reserved disable locations (191 / 223).
+  Emulation path: stores 8-bit RGB in the virtual palette table so
+    CegSetPixel can compute true-colour blend output.  In 32bpp
+    ptcgraph modes the display is DirectColor and SetRGBPalette is
+    a no-op, so this table is the only place the palette lives.
+
+  Replaces direct SetRGBPalette calls in programs that need the
+  CEG emulation preview to render blends correctly.
+---------------------------------------------------------------}
+PROCEDURE CegSetPalette(Index, R, G, B : Byte);
+BEGIN
+  CegEnsurePalInit;
+  {$IFDEF HARDWARE}
+  CegSetRGB(Index, R SHR 2, G SHR 2, B SHR 2);
+  {$ELSE}
+  CegPalR[Index] := R;
+  CegPalG[Index] := G;
+  CegPalB[Index] := B;
   {$ENDIF}
 END;
 
