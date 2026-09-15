@@ -87,21 +87,26 @@ CONST
   M_VESA_32BPP = $10F;
   {$ENDIF}
 
-  { CEG Mode D adaptive row encoder parameters.
-    MAX_SMOOTH_DIFF: adjacent pixels whose palette indices differ
-      by at most this many entries are considered a "smooth run"
-      and encoded with blend codes (CegHLine).  Larger values blend
-      over more detail; smaller values use more solids.
-    MIN_BLEND_RUN:  minimum run length (in pixels) for blending to
-      be worthwhile.  Each CegHLine needs 2 setup pixels (old solid
-      + new suppressed) before any blend codes, so runs shorter
-      than this are written as exact solids (detail preserved).
-    MAX_SMOOTH_DIFF = 3: allows slight color steps within a blend
-      run; the endpoints still bracket the run's color range.
-    MIN_BLEND_RUN   = 5: 2 setup + 3 blends minimum; shorter runs
-      are all-solids (fine detail, thin tendrils, set edges). }
-  MAX_SMOOTH_DIFF = 3;
-  MIN_BLEND_RUN   = 5;
+  { CEG Mode D 2D-coherent row encoder parameters.
+    MAX_SMOOTH_H:  horizontal (left/right) smoothness threshold.
+      Adjacent pixels in the same scanline must differ by at most
+      this many palette entries to be in the same blend run.
+    VERT_AVG:  vertical endpoint averaging window.  Blend run
+      endpoints (C1, C2) are averaged over VERT_AVG rows above and
+      below the current scanline, stabilizing the blend pair across
+      adjacent lines.  This eliminates line-to-line banding without
+      requiring strict vertical smoothness at every pixel.
+      VERT_AVG = 2: 5-row window (y-2, y-1, y, y+1, y+2).
+    MIN_BLEND_RUN:  minimum run length for blending.  Each blend
+      run needs 2 setup pixels (old solid + new suppressed) before
+      any blend codes, so runs shorter than this are written as
+      exact solids (detail preserved). }
+  MAX_SMOOTH_H = 4;
+  VERT_AVG     = 2;
+  MIN_BLEND_RUN = 5;
+
+TYPE
+  TRow = ARRAY[0..SCR_W - 1] OF Byte;   { one scanline of palette indices }
 
 { ---------------------------------------------------------------
   Colour ramp: 7 perceptual stops (dark blue -> deep blue ->
@@ -277,72 +282,155 @@ BEGIN
 END;
 
 {---------------------------------------------------------------
-  RenderMandelbrot - CEG Mode D adaptive row encoder.
+  RenderMandelbrot - CEG Mode D 2D-coherent row encoder.
 
-  For each scanline:
-    1. Compute mu -> palette index for all 320 source pixels
-       into a row buffer.
-    2. Scan the row for "smooth runs" (maximal sequences where
-       adjacent pixels differ by <= MAX_SMOOTH_DIFF palette
-       entries) vs "detail edges" (sharp color jumps).
-    3. Smooth runs >= MIN_BLEND_RUN pixels: encode as CegHLine
-       blend (old solid + new suppressed + mix codes).  The
-       blend interpolates the run's endpoints, producing
-       intermediate shades beyond the 256-entry palette.
-    4. Short runs and detail edges: write exact solids via
-       CegSetPixel.  Fine tendrils, set-boundary edges, and
-       rapid oscillations are preserved pixel-accurately.
+  Two-pass encoder with vertical endpoint averaging:
 
-  This adaptive approach keeps the smooth gradient quality of
-  blend encoding while preserving fine fractal detail that a
-  fixed-length segment encoder would smear.
+  Pass 1: compute mu -> palette index for all 320x184 pixels,
+  stored in a sliding window of (2*VERT_AVG+1) rows centered on
+  the current scanline.  Memory: 5 * 320 = 1600 bytes.
+
+  Pass 2: for each scanline, find horizontally-smooth runs (as in
+  the adaptive encoder).  For each smooth run >= MIN_BLEND_RUN:
+    - Average the endpoint colors C1 and C2 over VERT_AVG rows
+      above and below the current scanline.  This stabilizes the
+      blend pair across adjacent lines, eliminating line-to-line
+      banding: neighboring scanlines share most of the averaged
+      rows, so their C1/C2 values are nearly identical.
+    - Write per-pixel CegBlendPixel with the exact ratio
+      (Idx[x] - C1) / (C2 - C1), so each pixel shows its actual
+      mu-derived color -- not a linear interpolation that ignores
+      the field's curvature.
+
+  For detail edges and short runs: exact CegSetPixel solids.
 
   Zero-expansion: 1 VRAM byte per source pixel (320 per row).
 ---------------------------------------------------------------}
 PROCEDURE RenderMandelbrot;
+CONST
+  NROWS = 2 * VERT_AVG + 1;   { 5 rows for VERT_AVG=2 }
 VAR
   PX, PY   : Integer;
   CX, CY   : TFloat;
   Mu       : TFloat;
-  Idx      : ARRAY[0..SCR_W - 1] OF Byte;
+  Rows     : ARRAY[0..NROWS - 1] OF TRow;  { sliding window }
+  CurRow   : Integer;   { index of current scanline in Rows[] }
+  I, DY    : Integer;
   RunStart, RunEnd, RunLen : Integer;
   X        : Integer;
+  C1, C2   : Byte;
+  C1Sum, C2Sum : Integer;
+  Cnt      : Integer;
+  Ratio    : TFloat;
 BEGIN
+  { ── Pass 1: pre-compute all rows in the sliding window ── }
+  for I := 0 to NROWS - 1 do
+  begin
+    DY := I - VERT_AVG;   { offset from current line }
+    PY := DY;
+    if (PY >= 0) and (PY < DRAW_H) then
+    begin
+      CY := MY + (PY - DRAW_H div 2) / MZoom;
+      for PX := 0 to SCR_W - 1 do
+      begin
+        CX := MX + (PX - SCR_W div 2) / MZoom;
+        SmoothMandel(CX, CY, Mu);
+        Rows[I][PX] := MuToCol(Mu);
+      end;
+    end
+    else
+    begin
+      { Out of bounds: fill with a sentinel (0 = black) }
+      for PX := 0 to SCR_W - 1 do
+        Rows[I][PX] := 0;
+    end;
+  end;
+  CurRow := VERT_AVG;   { center of the window = current scanline }
+
+  { ── Pass 2: encode each scanline ── }
   for PY := 0 to DRAW_H - 1 do
   begin
-    CY := MY + (PY - DRAW_H div 2) / MZoom;
-
-    { Compute palette indices for the entire row }
-    for PX := 0 to SCR_W - 1 do
-    begin
-      CX := MX + (PX - SCR_W div 2) / MZoom;
-      SmoothMandel(CX, CY, Mu);
-      Idx[PX] := MuToCol(Mu);
-    end;
-
-    { Adaptive encode: smooth runs -> blends, detail -> solids }
     PX := 0;
     while PX < SCR_W do
     begin
       RunStart := PX;
-      { Extend the run while adjacent pixels are "smooth" }
+
+      { Extend the run while horizontally smooth }
       while (PX + 1 < SCR_W) and
-            (Abs(Idx[PX + 1] - Idx[PX]) <= MAX_SMOOTH_DIFF) do
+            (Abs(Rows[CurRow][PX + 1] - Rows[CurRow][PX]) <= MAX_SMOOTH_H) do
         Inc(PX);
       RunEnd := PX;
       RunLen := RunEnd - RunStart + 1;
 
       if RunLen >= MIN_BLEND_RUN then
-        { Smooth gradient: blend old -> new across the run.
-          CegHLine writes [old solid][new suppressed] + mix codes. }
-        CegHLine(RunStart, RunEnd, PY, Idx[RunStart], Idx[RunEnd])
+      begin
+        { Vertically-averaged endpoint colors.
+          Average Rows[Y_OFFSET][RunStart] and [RunEnd] over
+          VERT_AVG rows above and below, clamped to image bounds. }
+        C1Sum := 0;  C2Sum := 0;  Cnt := 0;
+        for I := -VERT_AVG to VERT_AVG do
+        begin
+          DY := PY + I;
+          if (DY >= 0) and (DY < DRAW_H) then
+          begin
+            { Find the right row in the sliding window }
+            C1Sum := C1Sum + Rows[CurRow + I][RunStart];
+            C2Sum := C2Sum + Rows[CurRow + I][RunEnd];
+            Inc(Cnt);
+          end;
+        end;
+        C1 := C1Sum div Cnt;
+        C2 := C2Sum div Cnt;
+
+        if C1 = C2 then
+          for X := RunStart to RunEnd do
+            CegSetPixel(X, PY, Rows[CurRow][X])
+        else
+        begin
+          { Setup blend pair with averaged endpoints }
+          CegSetPixel(RunStart, PY, C1);
+          if RunLen >= 2 then
+            CegSetPixel(RunStart + 1, PY, C2);
+          CegOldColor := C1;
+          CegNewColor := C2;
+          { Per-pixel blends with exact ratio }
+          for X := RunStart + 2 to RunEnd do
+          begin
+            Ratio := TFloat(Rows[CurRow][X] - C1) / TFloat(C2 - C1);
+            CegBlendPixel(X, PY, Ratio);
+          end;
+        end;
+      end
       else
-        { Detail edge or short run: write exact solids }
+        { Detail edge or short run: exact solids }
         for X := RunStart to RunEnd do
-          CegSetPixel(X, PY, Idx[X]);
+          CegSetPixel(X, PY, Rows[CurRow][X]);
 
       Inc(PX);
     end;
+
+    { ── Shift the sliding window down by one row ── }
+    { Move oldest row to bottom, recompute it as the newest }
+    { Rotate: Rows[0..NROWS-2] = Rows[1..NROWS-1], Rows[NROWS-1] = new }
+    Rows[0] := Rows[1];
+    Rows[1] := Rows[2];
+    Rows[2] := Rows[3];
+    Rows[3] := Rows[4];
+    DY := PY + 1 + VERT_AVG;   { newest row = PY + 1 + VERT_AVG }
+    if DY < DRAW_H then
+    begin
+      CY := MY + (DY - DRAW_H div 2) / MZoom;
+      for PX := 0 to SCR_W - 1 do
+      begin
+        CX := MX + (PX - SCR_W div 2) / MZoom;
+        SmoothMandel(CX, CY, Mu);
+        Rows[NROWS - 1][PX] := MuToCol(Mu);
+      end;
+    end
+    else
+      for PX := 0 to SCR_W - 1 do
+        Rows[NROWS - 1][PX] := 0;
+    { CurRow stays at VERT_AVG = center of window }
   end;
 END;
 
