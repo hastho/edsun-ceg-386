@@ -71,7 +71,7 @@ CONST
   BALL_PRANGE = 34.0;
 
   { Scene geometry }
-  FLOOR_Y    = -0.5;
+  FLOOR_Y    = 0.0;
   LIGHT_X    = -3.0;
   LIGHT_Y    =  4.0;
   LIGHT_Z    =  2.0;
@@ -185,6 +185,65 @@ BEGIN
     else
       RayPlane := T;
   end;
+END;
+
+{---------------------------------------------------------------
+  InShadow - test if point P is shadowed by any sphere.
+  Casts a ray from P toward the light; if any sphere lies
+  between, P is in shadow.  Uses the same FSBP banking as
+  the primary ray test so ball 0/1 data stays in their
+  register banks across the test.
+---------------------------------------------------------------}
+FUNCTION InShadow(PX, PY, PZ : TFloat) : Boolean;
+VAR
+  SX, SY, SZ : TFloat;
+  SDist, T : TFloat;
+BEGIN
+  SX := LIGHT_X - PX;
+  SY := LIGHT_Y - PY;
+  SZ := LIGHT_Z - PZ;
+  SDist := Sqrt(SX * SX + SY * SY + SZ * SZ);
+  if SDist < 0.001 then
+  begin
+    InShadow := False;
+    Exit;
+  end;
+  SX := SX / SDist;  SY := SY / SDist;  SZ := SZ / SDist;
+
+  { Ball 0: bank 1 }
+{$IFDEF IIT_3C87}
+  ASM DB $DB,$E1 END;
+{$ENDIF}
+  T := RaySphere(PX, PY, PZ, SX, SY, SZ,
+                 BallCx[0], BallCy[0], BallCz[0], BallR[0]);
+{$IFDEF IIT_3C87}
+  ASM DB $DB,$E0 END;
+{$ENDIF}
+  if (T > 0.001) and (T < SDist) then
+  begin
+    InShadow := True;
+    Exit;
+  end;
+
+  { Ball 1: bank 2 }
+{$IFDEF IIT_3C87}
+  ASM DB $DB,$E2 END;
+{$ENDIF}
+  T := RaySphere(PX, PY, PZ, SX, SY, SZ,
+                 BallCx[1], BallCy[1], BallCz[1], BallR[1]);
+{$IFDEF IIT_3C87}
+  ASM DB $DB,$E0 END;
+{$ENDIF}
+  if (T > 0.001) and (T < SDist) then
+  begin
+    InShadow := True;
+    Exit;
+  end;
+
+  { Ball 2: bank 0 }
+  T := RaySphere(PX, PY, PZ, SX, SY, SZ,
+                 BallCx[2], BallCy[2], BallCz[2], BallR[2]);
+  InShadow := (T > 0.001) and (T < SDist);
 END;
 
 {---------------------------------------------------------------
@@ -303,7 +362,10 @@ BEGIN
           Check := (Trunc(FX * 0.5) + Trunc(FZ * 0.5)) and 1;
           Diffuse := LightNY;
           if Diffuse < 0.0 then Diffuse := 0.0;
-          Intensity := AMBIENT + (1.0 - AMBIENT) * Diffuse;
+          if InShadow(FX, FLOOR_Y, FZ) then
+            Intensity := AMBIENT * 0.35
+          else
+            Intensity := AMBIENT + (1.0 - AMBIENT) * Diffuse;
           if Check = 0 then
             PosRow[PX] := FDRK_PBASE + Intensity * FDRK_PRANGE
           else
