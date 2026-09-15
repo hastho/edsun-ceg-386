@@ -79,6 +79,21 @@ CONST
   STAT_H =  16;
   DRAW_H = SCR_H - STAT_H;   { 184 renderable rows }
 
+  { FPC preview: VESA 320x200x32bpp (DirectColor, $10F).
+    The true-colour rasterizer in CEGMODE.INC needs > 256 colours
+    to emulate the CEG DAC's per-pixel blending.  Hardware path
+    stays on mode 13h (8bpp, 256-entry palette, CEG DAC blends). }
+  {$IFDEF FRONTLINUX}
+  M_VESA_32BPP = $10F;
+  {$ENDIF}
+
+  { CEG Mode D row-encoder segment length.  Each segment is
+    encoded as one CegHLine call: 2 setup pixels (old solid +
+    new suppressed) + (SEG_LEN-2) blend codes.  Smaller SEG_LEN
+    = better ramp accuracy, fewer blend codes per segment.
+    SEG_LEN=4 gives 2 solids + 2 blends per 4-pixel segment. }
+  SEG_LEN = 4;
+
 { ---------------------------------------------------------------
   Colour ramp: 7 perceptual stops (dark blue -> deep blue ->
   cyan -> green-yellow -> orange -> red -> warm white).
@@ -98,6 +113,21 @@ CONST
 
   FIRST_RAMP =  16;   { palette 0-15 = standard VGA colours (UI) }
   RAMP_N     = 175;   { dense samples = indices 16-190 }
+
+  { Status bar colours.  In 32bpp DirectColor (FPC preview),
+    SetColor takes a packed 0xRRGGBB LongInt; in 8bpp indexed
+    (hardware mode 13h), SetColor takes a palette index. }
+  {$IFDEF FRONTLINUX}
+  COL_UI_BG    = $000000;   { black background }
+  COL_UI_SEP   = $545454;   { dark gray separator (VGA colour 8) }
+  COL_UI_WHITE = $FFFFFF;   { white text (VGA colour 15) }
+  COL_UI_LGRAY = $A8A8A8;   { light gray text (VGA colour 7) }
+  {$ELSE}
+  COL_UI_BG    = 0;
+  COL_UI_SEP   = 8;
+  COL_UI_WHITE = 15;
+  COL_UI_LGRAY = 7;
+  {$ENDIF}
 
 { ---------------------------------------------------------------
   Demo state
@@ -237,20 +267,62 @@ BEGIN
   Mu := -1.0;
 END;
 
+{---------------------------------------------------------------
+  RenderMandelbrot - CEG Mode D row encoder (zero-expansion).
+
+  For each scanline:
+    1. Compute mu -> palette index for all 320 source pixels
+       into a row buffer.
+    2. Divide the row into SEG_LEN-pixel segments.  Encode each
+       segment as one CegHLine call: solid old at seg_start,
+       solid new at seg_start+1 (suppressed by the DAC), then
+       (SEG_LEN-2) blend codes interpolating old -> new.
+
+  The blend codes (192-223) are the actual CEG Mode D opcodes
+  written to VRAM on hardware.  In the FPC preview the rasterizer
+  computes each blend as (B*Mix + A*(31-Mix) + 16)/31 and emits
+  a true-colour pixel -- showing more shades than the 256-entry
+  palette can hold.
+
+  Zero-expansion: 1 VRAM byte per source pixel (320 per row),
+  no doubling.  The 2-pixel CegHLine setup per segment is the
+  only overhead; with SEG_LEN=4 that's 50% solids, 50% blends.
+---------------------------------------------------------------}
 PROCEDURE RenderMandelbrot;
 VAR
   PX, PY : Integer;
   CX, CY : TFloat;
   Mu     : TFloat;
+  Idx    : ARRAY[0..SCR_W - 1] OF Byte;
+  SegStart, SegEnd : Integer;
+  PrevEndCol : Byte;
 BEGIN
   for PY := 0 to DRAW_H - 1 do
   begin
     CY := MY + (PY - DRAW_H div 2) / MZoom;
+
+    { Compute palette indices for the entire row }
     for PX := 0 to SCR_W - 1 do
     begin
       CX := MX + (PX - SCR_W div 2) / MZoom;
       SmoothMandel(CX, CY, Mu);
-      ScrPut(PX, PY, MuToCol(Mu));
+      Idx[PX] := MuToCol(Mu);
+    end;
+
+    { Encode the row as CegHLine segments }
+    SegStart := 0;
+    PrevEndCol := Idx[0];
+    while SegStart < SCR_W do
+    begin
+      SegEnd := SegStart + SEG_LEN - 1;
+      if SegEnd >= SCR_W then SegEnd := SCR_W - 1;
+
+      { CegHLine interpolates from the previous segment's end
+        colour to this segment's end colour, producing a
+        continuous gradient across segment boundaries. }
+      CegHLine(SegStart, SegEnd, PY, PrevEndCol, Idx[SegEnd]);
+      PrevEndCol := Idx[SegEnd];
+      SegStart := SegEnd + 1;
     end;
   end;
 END;
@@ -329,23 +401,23 @@ BEGIN
   FontOfs := Reg.BP;
 
   Str(MZoom:7:1, ZoomStr);
-  Line1 := 'Mandelbrot 320x200 plain  z:' + ZoomStr;
+  Line1 := 'Mandelbrot 320x200 CEG-D  z:' + ZoomStr;
 
   VRamText(Line1, 0, R1Y, 15, FontSeg, FontOfs);
   VRamText('+/-=zoom 8/4/6/2=pan R=redraw ESC=quit',
            0, R2Y, 7, FontSeg, FontOfs);{$ELSE}
-  SetFillStyle(SolidFill, 0);
+  SetFillStyle(SolidFill, COL_UI_BG);
   Bar(0, SY, SCR_W - 1, SCR_H - 1);
-  SetColor(8);
+  SetColor(COL_UI_SEP);
   Line(0, SY, SCR_W - 1, SY);
   SetTextStyle(DefaultFont, HorizDir, 1);
   SetTextJustify(LeftText, TopText);
   Str(MZoom:7:1, ZoomStr);
   Str(MaxIter, ItStr);
-  Line1 := 'Mandelbrot 320x200 smooth  z:' + ZoomStr + '  it:' + ItStr;
-  SetColor(15);
+  Line1 := 'Mandelbrot 320x200 CEG-D  z:' + ZoomStr + '  it:' + ItStr;
+  SetColor(COL_UI_WHITE);
   OutTextXY(0, R1Y, Line1);
-  SetColor(7);
+  SetColor(COL_UI_LGRAY);
   OutTextXY(0, R2Y, '+/-=zoom 8/4/6/2=pan R=redraw ESC=quit');
 {$ENDIF}
 END;
@@ -385,32 +457,23 @@ END;
   INT 10h AX=1010 writes only the requested index so 191 is
   never touched here.
 
-  On FPC/Linux: SetRGBPalette takes 0..255 values (it shr 2
-  internally, matching the 6-bit DAC quantisation).
+  Uses CegSetPalette: on hardware this calls BIOS INT 10h
+  AX=1010 (6-bit DAC); on FPC (32bpp DirectColor) it updates
+  the virtual 256-entry CLUT that the true-colour rasterizer
+  reads when computing blend output.  SetRGBPalette is a no-op
+  in 32bpp and cannot be used.
 ---------------------------------------------------------------}
 PROCEDURE LoadCegPalette;
 VAR
   I    : Integer;
   R, G, B : Byte;
   Pos  : Integer;
-{$IFDEF HARDWARE}
-  Reg : Registers;
-{$ENDIF}
 BEGIN
   for I := 0 to RAMP_N - 1 do
   begin
     Pos := I * 255 div (RAMP_N - 1);
     RampColor(Pos, R, G, B);
-  {$IFDEF HARDWARE}
-    Reg.AX := $1010;           { AH=10h AL=10h: set individual DAC entry }
-    Reg.BX := FIRST_RAMP + I;  { palette index }
-    Reg.CH := G shr 2;         { green (6-bit) }
-    Reg.CL := R shr 2;         { red   (6-bit) }
-    Reg.DH := B shr 2;         { blue  (6-bit) }
-    Intr($10, Reg);
-  {$ELSE}
-    SetRGBPalette(FIRST_RAMP + I, R, G, B);
-  {$ENDIF}
+    CegSetPalette(FIRST_RAMP + I, R, G, B);
   end;
 END;
 
@@ -421,21 +484,26 @@ BEGIN
 {$IFDEF HARDWARE}
   SetVideoMode($13);   { mode 13h: 320x200 8bpp 256-colour }
 {$ELSE}
-  WindowTitle := 'FRACTAL v2 stage1 plain  320x200  ADV7146';
-  GraphDriver := LowRes;
-  GraphMode   := 0;    { 320x200 256-colour }
+  { FPC preview: VESA 320x200x32bpp (DirectColor).
+    The true-colour rasterizer needs > 256 colours to emulate
+    the CEG DAC's per-pixel blending. }
+  WindowTitle := 'FRACTAL v2 stage3 CEG-D  320x200  ADV7146';
+  GraphDriver := VESA;
+  GraphMode   := M_VESA_32BPP;
   InitGraph(GraphDriver, GraphMode, '');
   if GraphResult <> grOk then
   begin
+    WriteLn('FRACTAL: VESA $10F init failed, falling back to Detect');
     GraphDriver := Detect;
     InitGraph(GraphDriver, GraphMode, '');
   end;
   Str(GetMaxX + 1, ResStrX);
   Str(GetMaxY + 1, ResStrY);
-  WindowTitle := 'FRACTAL stage1  ' + ResStrX + 'x' + ResStrY;
+  WindowTitle := 'FRACTAL stage3 CEG-D  ' + ResStrX + 'x' + ResStrY;
 {$ENDIF}
 
   LoadCegPalette;
+  SetCegMode(CEG_D + REP_ON);   { activate CEG Mode D + pixel replication }
 
   MX      := -0.75;
   MY      :=  0.0;
@@ -471,6 +539,8 @@ BEGIN
       end;
     end;
   until Ch = #27;
+
+  SetCegMode(NO_CEG);   { deactivate CEG before leaving graphics mode }
 
 {$IFDEF HARDWARE}
   SetVideoMode($03);

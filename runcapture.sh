@@ -89,13 +89,17 @@ for i in $(seq 1 "$WINDOW_WAIT"); do
   [ -n "$WID" ] && break
   # Strategy 5: newest top-level window (last resort) -- only if the app
   # is still running, since we cannot otherwise prove ownership.  We grab
-  # the highest window ID above 0x100000 that has a non-empty name.
+  # the highest window ID above 0x100000 that has a non-empty name
+  # AND is not a known window-manager / desktop shell window.
   WID=$(xdotool search "" 2>/dev/null \
         | awk '$1 > 524288 { print $1 }' \
         | sort -n | tail -1)
   if [ -n "$WID" ]; then
     wname_check=$(xdotool getwindowname "$WID" 2>/dev/null)
-    # Only accept if it has a name (filters out root & unnamed windows)
+    # Skip window-manager / desktop / panel windows
+    case "$wname_check" in
+      *Weston*|*WM*|*desktop*|*root*|*panel*|*bar*|*shell*) WID="" ;;
+    esac
     [ -n "$wname_check" ] || WID=""
   fi
   [ -n "$WID" ] && break
