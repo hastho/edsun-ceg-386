@@ -322,6 +322,9 @@ VAR
   C1Sum, C2Sum : Integer;
   Cnt      : Integer;
   Ratio    : TFloat;
+  RunMin, RunMax : Integer;  { run's actual color range }
+  LoPair, HiPair : Integer;  { averaged pair's low/high }
+  Brackets : Boolean;        { pair brackets the actual range }
 BEGIN
   { ── Pass 1: pre-compute all rows in the sliding window ── }
   for I := 0 to NROWS - 1 do
@@ -382,10 +385,31 @@ BEGIN
         C1 := C1Sum div Cnt;
         C2 := C2Sum div Cnt;
 
-        if C1 = C2 then
-          for X := RunStart to RunEnd do
-            CegSetPixel(X, PY, Rows[CurRow][X])
-        else
+        { ── Bracket check ──
+          The averaged pair (C1, C2) is stable across lines but may
+          NOT bracket the run's actual color range on the current
+          line -- e.g. where the 5-row averaging window crosses the
+          in-set boundary, pulling C1 toward black (0).  If the
+          actual colors fall outside [C1, C2], the per-pixel blend
+          ratio leaves [0,1] and CegBlendPixel clamps, showing C1
+          or C2 instead of the actual color -- the solid-coloured
+          banding seen after fine detail (Mandelbrot black hole).
+
+          Fix: blend only if the pair brackets the run's actual
+          min/max; otherwise fall back to exact solids.  Falls back
+          exactly in the transition zones where fractal detail
+          dominates, so those stay pixel-accurate. }
+        RunMin := 255;  RunMax := 0;
+        for X := RunStart to RunEnd do
+        begin
+          if Rows[CurRow][X] < RunMin then RunMin := Rows[CurRow][X];
+          if Rows[CurRow][X] > RunMax then RunMax := Rows[CurRow][X];
+        end;
+        LoPair := C1;  if C2 < LoPair then LoPair := C2;
+        HiPair := C1;  if C2 > HiPair then HiPair := C2;
+        Brackets := (LoPair <= RunMin) and (HiPair >= RunMax);
+
+        if Brackets and (RunMin <> RunMax) then
         begin
           { Setup blend pair with averaged endpoints }
           CegSetPixel(RunStart, PY, C1);
@@ -393,13 +417,20 @@ BEGIN
             CegSetPixel(RunStart + 1, PY, C2);
           CegOldColor := C1;
           CegNewColor := C2;
-          { Per-pixel blends with exact ratio }
+          { Per-pixel blends with exact ratio -- guaranteed in [0,1]
+            because the pair brackets the run's actual range. }
           for X := RunStart + 2 to RunEnd do
           begin
             Ratio := TFloat(Rows[CurRow][X] - C1) / TFloat(C2 - C1);
             CegBlendPixel(X, PY, Ratio);
           end;
-        end;
+        end
+        else
+          { Pair does not bracket the actual range (transition zone
+            after fine detail, in-set boundary) or uniform run:
+            exact solids -- pixel-accurate, no clamping band. }
+          for X := RunStart to RunEnd do
+            CegSetPixel(X, PY, Rows[CurRow][X]);
       end
       else
         { Detail edge or short run: exact solids }
