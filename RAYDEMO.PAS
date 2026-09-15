@@ -461,21 +461,27 @@ BEGIN
   LoadScenePalette;
   SetCegMode(CEG_D + REP_ON);
 
-  { Camera matrix: looking straight at +Z, up = +Y, right = +X }
+  { Camera matrix: looking straight at +Z, up = +Y, right = +X.
+    Camera at y=3.5, z=-9.0 -- higher and further back so the
+    larger balls sit clearly above the horizon with floor visible
+    below them. }
   CamRX := 1.0;  CamRY := 0.0;  CamRZ := 0.0;
   CamUX := 0.0;  CamUY := 1.0;  CamUZ := 0.0;
   CamFX := 0.0;  CamFY := 0.0;  CamFZ := 1.0;
-  CamOX := 0.0;  CamOY := 1.0;  CamOZ := -CAM_DIST;
+  CamOX := 0.0;  CamOY := 3.5;  CamOZ := -9.0;
   Aspect := TFloat(CEG_SCR_W) / TFloat(CEG_DRAW_H);
 
-  { 3 billiard balls: red, yellow, blue.  Radius 1.0 (doubled from 0.5). }
-  BallCx[0] := -2.4; BallCy[0] := 0.0;  BallCz[0] := 3.0;  BallR[0] := 1.0;
+  { 3 billiard balls: red, yellow, blue.
+    Radius 1.5 (doubled again from 1.0).  Centres raised to y=1.5
+    so the balls sit clearly above the horizon line.  Spread wider
+    and pushed further in +Z to fit in the camera's view. }
+  BallCx[0] := -4.5; BallCy[0] := 1.5;  BallCz[0] := 5.0;  BallR[0] := 1.5;
   BallPBase[0] := 70.0;
 
-  BallCx[1] :=  0.0; BallCy[1] := 0.0;  BallCz[1] := 4.5;  BallR[1] := 1.0;
+  BallCx[1] :=  0.0; BallCy[1] := 1.5;  BallCz[1] := 7.0;  BallR[1] := 1.5;
   BallPBase[1] := 105.0;
 
-  BallCx[2] :=  2.4; BallCy[2] := 0.0;  BallCz[2] := 3.0;  BallR[2] := 1.0;
+  BallCx[2] :=  4.5; BallCy[2] := 1.5;  BallCz[2] := 5.0;  BallR[2] := 1.5;
   BallPBase[2] := 140.0;
 
   { Normalise light direction }
