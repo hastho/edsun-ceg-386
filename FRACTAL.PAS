@@ -105,6 +105,16 @@ CONST
   VERT_AVG     = 2;
   MIN_BLEND_RUN = 5;
 
+  { Vertical stability threshold.  If the average absolute deviation
+    of the endpoint colors across the VERT_AVG-row window exceeds
+    this many palette entries, the mu field is too detailed for
+    blending (e.g. the seahorse valley near the main cardioid
+    boundary, where mu varies by 10-20 entries per line).  Such
+    runs use exact solids -- no banding, fine detail preserved.
+    Smooth areas (far from the set boundary, where mu varies by
+    < 1 entry per line) keep their blends. }
+  MAX_VERT_VAR = 3;
+
 TYPE
   TRow = ARRAY[0..SCR_W - 1] OF Byte;   { one scanline of palette indices }
 
@@ -325,6 +335,8 @@ VAR
   RunMin, RunMax : Integer;  { run's actual color range }
   LoPair, HiPair : Integer;  { averaged pair's low/high }
   Brackets : Boolean;        { pair brackets the actual range }
+  C1Dev, C2Dev : Integer;   { endpoint vertical deviation }
+  Stable   : Boolean;        { endpoints stable enough for blending }
 BEGIN
   { ── Pass 1: pre-compute all rows in the sliding window ── }
   for I := 0 to NROWS - 1 do
@@ -385,6 +397,27 @@ BEGIN
         C1 := C1Sum div Cnt;
         C2 := C2Sum div Cnt;
 
+        { ── Vertical stability check ──
+          If the endpoint colors vary too much across the averaging
+          window (average abs deviation > MAX_VERT_VAR), the mu
+          field is too detailed for blending -- e.g. the seahorse
+          valley near the main cardioid boundary, where mu varies
+          by 10-20 entries per line.  Blending such runs produces
+          severe line-to-line banding because the blend pair shifts
+          per line.  Fall back to exact solids in these areas. }
+        C1Dev := 0;  C2Dev := 0;
+        for I := -VERT_AVG to VERT_AVG do
+        begin
+          DY := PY + I;
+          if (DY >= 0) and (DY < DRAW_H) then
+          begin
+            C1Dev := C1Dev + Abs(Rows[CurRow + I][RunStart] - C1);
+            C2Dev := C2Dev + Abs(Rows[CurRow + I][RunEnd] - C2);
+          end;
+        end;
+        Stable := (C1Dev div Cnt <= MAX_VERT_VAR) and
+                  (C2Dev div Cnt <= MAX_VERT_VAR);
+
         { ── Bracket check ──
           The averaged pair (C1, C2) is stable across lines but may
           NOT bracket the run's actual color range on the current
@@ -409,7 +442,7 @@ BEGIN
         HiPair := C1;  if C2 > HiPair then HiPair := C2;
         Brackets := (LoPair <= RunMin) and (HiPair >= RunMax);
 
-        if Brackets and (RunMin <> RunMax) then
+        if Brackets and Stable and (RunMin <> RunMax) then
         begin
           { Setup blend pair with averaged endpoints }
           CegSetPixel(RunStart, PY, C1);
@@ -426,9 +459,9 @@ BEGIN
           end;
         end
         else
-          { Pair does not bracket the actual range (transition zone
-            after fine detail, in-set boundary) or uniform run:
-            exact solids -- pixel-accurate, no clamping band. }
+          { Pair does not bracket the actual range, endpoints are
+            vertically unstable (high-detail area), or uniform run:
+            exact solids -- pixel-accurate, no banding. }
           for X := RunStart to RunEnd do
             CegSetPixel(X, PY, Rows[CurRow][X]);
       end
