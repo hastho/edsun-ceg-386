@@ -87,36 +87,21 @@ CONST
   M_VESA_32BPP = $10F;
   {$ENDIF}
 
-  { CEG Mode D 2D-coherent row encoder parameters.
-    MAX_SMOOTH_H:  horizontal (left/right) smoothness threshold.
-      Adjacent pixels in the same scanline must differ by at most
-      this many palette entries to be in the same blend run.
-    VERT_AVG:  vertical endpoint averaging window.  Blend run
-      endpoints (C1, C2) are averaged over VERT_AVG rows above and
-      below the current scanline, stabilizing the blend pair across
-      adjacent lines.  This eliminates line-to-line banding without
-      requiring strict vertical smoothness at every pixel.
-      VERT_AVG = 2: 5-row window (y-2, y-1, y, y+1, y+2).
+  { CEG Mode D adjacent-pair encoder parameters.
     MIN_BLEND_RUN:  minimum run length for blending.  Each blend
       run needs 2 setup pixels (old solid + new suppressed) before
-      any blend codes, so runs shorter than this are written as
-      exact solids (detail preserved). }
-  MAX_SMOOTH_H = 4;
-  VERT_AVG     = 2;
-  MIN_BLEND_RUN = 5;
-
-  { Vertical stability threshold.  If the average absolute deviation
-    of the endpoint colors across the VERT_AVG-row window exceeds
-    this many palette entries, the mu field is too detailed for
-    blending (e.g. the seahorse valley near the main cardioid
-    boundary, where mu varies by 10-20 entries per line).  Such
-    runs use exact solids -- no banding, fine detail preserved.
-    Smooth areas (far from the set boundary, where mu varies by
-    < 1 entry per line) keep their blends. }
-  MAX_VERT_VAR = 3;
-
-TYPE
-  TRow = ARRAY[0..SCR_W - 1] OF Byte;   { one scanline of palette indices }
+      any blend codes.  Runs shorter than this are written as
+      exact solids (detail preserved).
+    LAST_RAMP_INTERN:  last ramp entry usable as "low" in a pair.
+      Entry 191 ($BF) is the EDP escape code and must never be
+      written as a palette colour; the pair (190, 191) is illegal.
+      So the highest legal pair is (189, 190). }
+  MIN_BLEND_RUN = 3;
+  { LAST_RAMP_INTERN: highest "low" for a pair.  Entry 191 ($BF) is
+    the EDP escape code; pair (190, 191) is illegal.  Highest legal
+    pair is (189, 190) -> low = 173.  Defined as literal because
+    RAMP_N is declared in a later CONST block. }
+  LAST_RAMP_INTERN = 173;   { RAMP_N - 2 = 175 - 2 }
 
 { ---------------------------------------------------------------
   Colour ramp: 7 perceptual stops (dark blue -> deep blue ->
@@ -250,6 +235,29 @@ BEGIN
   end;
 END;
 
+{---------------------------------------------------------------
+  MuToPos - map smooth iteration count mu to FRACTIONAL palette
+  position (0.0 .. RAMP_N-1).  Used by the adjacent-pair encoder:
+  each pixel's exact position is split into an integer part
+  (low palette index) and a fractional part (CEG blend ratio),
+  giving 175 * 32 = 5600 effective shades.
+
+  mu < 0 = in-set: returns -1.0 (caller uses solid black).
+---------------------------------------------------------------}
+FUNCTION MuToPos(Mu : TFloat) : TFloat;
+VAR
+  T : TFloat;
+BEGIN
+  if Mu < 0.0 then
+    MuToPos := -1.0
+  else
+  begin
+    T := Mu / MaxIter;
+    if T > 1.0 then T := 1.0;
+    MuToPos := T * (RAMP_N - 1);
+  end;
+END;
+
 { ===============================================================
   Mandelbrot
   =============================================================== }
@@ -292,209 +300,134 @@ BEGIN
 END;
 
 {---------------------------------------------------------------
-  RenderMandelbrot - CEG Mode D 2D-coherent row encoder.
+  RenderMandelbrot - CEG Mode D adjacent-pair encoder.
 
-  Two-pass encoder with vertical endpoint averaging:
+  The fundamental improvement over the run-length encoder: each
+  pixel shows its EXACT mu-derived color (within 1/32 of a palette
+  entry) instead of a per-run averaged color.
 
-  Pass 1: compute mu -> palette index for all 320x184 pixels,
-  stored in a sliding window of (2*VERT_AVG+1) rows centered on
-  the current scanline.  Memory: 5 * 320 = 1600 bytes.
+  Algorithm per scanline:
+    1. Compute P = mu / MaxIter * (RAMP_N-1) for each pixel
+       (fractional palette position, 0.0 .. 174.0).
+    2. Split P into low = floor(P) and frac = P - low.
+    3. Group consecutive pixels with the same `low` into runs.
+    4. For each run >= MIN_BLEND_RUN pixels:
+       - Blend pair = (FIRST_RAMP + low, FIRST_RAMP + low + 1)
+         (adjacent palette entries, not the run's min/max).
+       - 2 setup pixels (old solid + new suppressed).
+       - Per-pixel CegBlendPixel with ratio = frac -- each pixel
+         shows (1-frac) * color[low] + frac * color[low+1], its
+         exact position in the 32-step blend between two adjacent
+         ramp entries.
+    5. Runs < MIN_BLEND_RUN: exact solids (short runs, detail).
+    6. In-set (mu < 0): solid black, no blend.
 
-  Pass 2: for each scanline, find horizontally-smooth runs (as in
-  the adaptive encoder).  For each smooth run >= MIN_BLEND_RUN:
-    - Average the endpoint colors C1 and C2 over VERT_AVG rows
-      above and below the current scanline.  This stabilizes the
-      blend pair across adjacent lines, eliminating line-to-line
-      banding: neighboring scanlines share most of the averaged
-      rows, so their C1/C2 values are nearly identical.
-    - Write per-pixel CegBlendPixel with the exact ratio
-      (Idx[x] - C1) / (C2 - C1), so each pixel shows its actual
-      mu-derived color -- not a linear interpolation that ignores
-      the field's curvature.
+  Why this eliminates banding:
+    - The pair depends only on floor(P), which is the same across
+      lines in smooth gradient areas → naturally 2D-stable, no
+      vertical averaging needed.
+    - Each pixel shows its exact color, not an interpolation
+      between distant endpoints → no curvature error.
+    - 175 entries * 32 blend steps = 5600 effective shades.
 
-  For detail edges and short runs: exact CegSetPixel solids.
+  Pair stability: in high-variation areas (seahorse valley), floor(P)
+  varies per line -- but that's the actual fractal detail, not encoder
+  banding.  Each pixel still shows its exact mu-derived color.
+
+  This is the groundwork for a photo converter/viewer: any smooth
+  gradient field (photo, fractal, ray-traced scene) maps to fractional
+  palette positions, and the adjacent-pair encoder shows each pixel
+  at its exact position within the 5600-shade space.
 
   Zero-expansion: 1 VRAM byte per source pixel (320 per row).
 ---------------------------------------------------------------}
 PROCEDURE RenderMandelbrot;
-CONST
-  NROWS = 2 * VERT_AVG + 1;   { 5 rows for VERT_AVG=2 }
 VAR
   PX, PY   : Integer;
   CX, CY   : TFloat;
-  Mu       : TFloat;
-  Rows     : ARRAY[0..NROWS - 1] OF TRow;  { sliding window }
-  CurRow   : Integer;   { index of current scanline in Rows[] }
-  I, DY    : Integer;
+  Mu, Pos  : TFloat;
+  LowIdx   : ARRAY[0..SCR_W - 1] OF Integer;  { floor(P) per pixel }
+  Fracs    : ARRAY[0..SCR_W - 1] OF TFloat;   { frac(P) per pixel }
+  InSet    : ARRAY[0..SCR_W - 1] OF Boolean;  { mu < 0 (in-set) }
   RunStart, RunEnd, RunLen : Integer;
   X        : Integer;
-  C1, C2   : Byte;
-  C1Sum, C2Sum : Integer;
-  Cnt      : Integer;
-  Ratio    : TFloat;
-  RunMin, RunMax : Integer;  { run's actual color range }
-  LoPair, HiPair : Integer;  { averaged pair's low/high }
-  Brackets : Boolean;        { pair brackets the actual range }
-  C1Dev, C2Dev : Integer;   { endpoint vertical deviation }
-  Stable   : Boolean;        { endpoints stable enough for blending }
+  Lo       : Integer;
+  PairLo, PairHi : Byte;
 BEGIN
-  { ── Pass 1: pre-compute all rows in the sliding window ── }
-  for I := 0 to NROWS - 1 do
-  begin
-    DY := I - VERT_AVG;   { offset from current line }
-    PY := DY;
-    if (PY >= 0) and (PY < DRAW_H) then
-    begin
-      CY := MY + (PY - DRAW_H div 2) / MZoom;
-      for PX := 0 to SCR_W - 1 do
-      begin
-        CX := MX + (PX - SCR_W div 2) / MZoom;
-        SmoothMandel(CX, CY, Mu);
-        Rows[I][PX] := MuToCol(Mu);
-      end;
-    end
-    else
-    begin
-      { Out of bounds: fill with a sentinel (0 = black) }
-      for PX := 0 to SCR_W - 1 do
-        Rows[I][PX] := 0;
-    end;
-  end;
-  CurRow := VERT_AVG;   { center of the window = current scanline }
-
-  { ── Pass 2: encode each scanline ── }
   for PY := 0 to DRAW_H - 1 do
   begin
+    CY := MY + (PY - DRAW_H div 2) / MZoom;
+
+    { ── Pass 1: compute fractional palette positions ── }
+    for PX := 0 to SCR_W - 1 do
+    begin
+      CX := MX + (PX - SCR_W div 2) / MZoom;
+      SmoothMandel(CX, CY, Mu);
+      Pos := MuToPos(Mu);
+      if Pos < 0.0 then
+      begin
+        InSet[PX] := True;
+        LowIdx[PX] := 0;
+        Fracs[PX] := 0.0;
+      end
+      else
+      begin
+        InSet[PX] := False;
+        if Pos > LAST_RAMP_INTERN then Pos := LAST_RAMP_INTERN;
+        LowIdx[PX] := Trunc(Pos);
+        Fracs[PX] := Pos - LowIdx[PX];
+      end;
+    end;
+
+    { ── Pass 2: group by LowIdx into runs, encode ── }
     PX := 0;
     while PX < SCR_W do
     begin
-      RunStart := PX;
+      if InSet[PX] then
+      begin
+        { In-set pixel: solid black }
+        CegSetPixel(PX, PY, 0);
+        Inc(PX);
+        Continue;
+      end;
 
-      { Extend the run while horizontally smooth }
-      while (PX + 1 < SCR_W) and
-            (Abs(Rows[CurRow][PX + 1] - Rows[CurRow][PX]) <= MAX_SMOOTH_H) do
+      RunStart := PX;
+      Lo := LowIdx[PX];
+      { Extend run while same low index and not in-set }
+      while (PX + 1 < SCR_W) and (not InSet[PX + 1]) and
+            (LowIdx[PX + 1] = Lo) do
         Inc(PX);
       RunEnd := PX;
       RunLen := RunEnd - RunStart + 1;
 
-      if RunLen >= MIN_BLEND_RUN then
+      if (RunLen >= MIN_BLEND_RUN) and (Lo < LAST_RAMP_INTERN) then
       begin
-        { Vertically-averaged endpoint colors.
-          Average Rows[Y_OFFSET][RunStart] and [RunEnd] over
-          VERT_AVG rows above and below, clamped to image bounds. }
-        C1Sum := 0;  C2Sum := 0;  Cnt := 0;
-        for I := -VERT_AVG to VERT_AVG do
-        begin
-          DY := PY + I;
-          if (DY >= 0) and (DY < DRAW_H) then
-          begin
-            { Find the right row in the sliding window }
-            C1Sum := C1Sum + Rows[CurRow + I][RunStart];
-            C2Sum := C2Sum + Rows[CurRow + I][RunEnd];
-            Inc(Cnt);
-          end;
-        end;
-        C1 := C1Sum div Cnt;
-        C2 := C2Sum div Cnt;
+        { Adjacent-pair blend: (FIRST_RAMP + Lo, FIRST_RAMP + Lo + 1)
+          Each pixel shows its exact fractional position. }
+        PairLo := FIRST_RAMP + Lo;
+        PairHi := PairLo + 1;
 
-        { ── Vertical stability check ──
-          If the endpoint colors vary too much across the averaging
-          window (average abs deviation > MAX_VERT_VAR), the mu
-          field is too detailed for blending -- e.g. the seahorse
-          valley near the main cardioid boundary, where mu varies
-          by 10-20 entries per line.  Blending such runs produces
-          severe line-to-line banding because the blend pair shifts
-          per line.  Fall back to exact solids in these areas. }
-        C1Dev := 0;  C2Dev := 0;
-        for I := -VERT_AVG to VERT_AVG do
-        begin
-          DY := PY + I;
-          if (DY >= 0) and (DY < DRAW_H) then
-          begin
-            C1Dev := C1Dev + Abs(Rows[CurRow + I][RunStart] - C1);
-            C2Dev := C2Dev + Abs(Rows[CurRow + I][RunEnd] - C2);
-          end;
-        end;
-        Stable := (C1Dev div Cnt <= MAX_VERT_VAR) and
-                  (C2Dev div Cnt <= MAX_VERT_VAR);
+        { Setup: solid old at RunStart, solid new (suppressed) at
+          RunStart+1.  The first 2 pixels show PairLo; blends start
+          at RunStart+2. }
+        CegSetPixel(RunStart, PY, PairLo);
+        if RunLen >= 2 then
+          CegSetPixel(RunStart + 1, PY, PairHi);
+        CegOldColor := PairLo;
+        CegNewColor := PairHi;
 
-        { ── Bracket check ──
-          The averaged pair (C1, C2) is stable across lines but may
-          NOT bracket the run's actual color range on the current
-          line -- e.g. where the 5-row averaging window crosses the
-          in-set boundary, pulling C1 toward black (0).  If the
-          actual colors fall outside [C1, C2], the per-pixel blend
-          ratio leaves [0,1] and CegBlendPixel clamps, showing C1
-          or C2 instead of the actual color -- the solid-coloured
-          banding seen after fine detail (Mandelbrot black hole).
-
-          Fix: blend only if the pair brackets the run's actual
-          min/max; otherwise fall back to exact solids.  Falls back
-          exactly in the transition zones where fractal detail
-          dominates, so those stay pixel-accurate. }
-        RunMin := 255;  RunMax := 0;
-        for X := RunStart to RunEnd do
-        begin
-          if Rows[CurRow][X] < RunMin then RunMin := Rows[CurRow][X];
-          if Rows[CurRow][X] > RunMax then RunMax := Rows[CurRow][X];
-        end;
-        LoPair := C1;  if C2 < LoPair then LoPair := C2;
-        HiPair := C1;  if C2 > HiPair then HiPair := C2;
-        Brackets := (LoPair <= RunMin) and (HiPair >= RunMax);
-
-        if Brackets and Stable and (RunMin <> RunMax) then
-        begin
-          { Setup blend pair with averaged endpoints }
-          CegSetPixel(RunStart, PY, C1);
-          if RunLen >= 2 then
-            CegSetPixel(RunStart + 1, PY, C2);
-          CegOldColor := C1;
-          CegNewColor := C2;
-          { Per-pixel blends with exact ratio -- guaranteed in [0,1]
-            because the pair brackets the run's actual range. }
-          for X := RunStart + 2 to RunEnd do
-          begin
-            Ratio := TFloat(Rows[CurRow][X] - C1) / TFloat(C2 - C1);
-            CegBlendPixel(X, PY, Ratio);
-          end;
-        end
-        else
-          { Pair does not bracket the actual range, endpoints are
-            vertically unstable (high-detail area), or uniform run:
-            exact solids -- pixel-accurate, no banding. }
-          for X := RunStart to RunEnd do
-            CegSetPixel(X, PY, Rows[CurRow][X]);
+        { Per-pixel blends with exact fractional ratio }
+        for X := RunStart + 2 to RunEnd do
+          CegBlendPixel(X, PY, Fracs[X]);
       end
       else
-        { Detail edge or short run: exact solids }
+        { Run too short, or Lo at the top of the ramp (no pair
+          possible): exact solids. }
         for X := RunStart to RunEnd do
-          CegSetPixel(X, PY, Rows[CurRow][X]);
+          CegSetPixel(X, PY, FIRST_RAMP + LowIdx[X]);
 
       Inc(PX);
     end;
-
-    { ── Shift the sliding window down by one row ── }
-    { Move oldest row to bottom, recompute it as the newest }
-    { Rotate: Rows[0..NROWS-2] = Rows[1..NROWS-1], Rows[NROWS-1] = new }
-    Rows[0] := Rows[1];
-    Rows[1] := Rows[2];
-    Rows[2] := Rows[3];
-    Rows[3] := Rows[4];
-    DY := PY + 1 + VERT_AVG;   { newest row = PY + 1 + VERT_AVG }
-    if DY < DRAW_H then
-    begin
-      CY := MY + (DY - DRAW_H div 2) / MZoom;
-      for PX := 0 to SCR_W - 1 do
-      begin
-        CX := MX + (PX - SCR_W div 2) / MZoom;
-        SmoothMandel(CX, CY, Mu);
-        Rows[NROWS - 1][PX] := MuToCol(Mu);
-      end;
-    end
-    else
-      for PX := 0 to SCR_W - 1 do
-        Rows[NROWS - 1][PX] := 0;
-    { CurRow stays at VERT_AVG = center of window }
   end;
 END;
 
