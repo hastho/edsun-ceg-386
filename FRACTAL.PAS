@@ -79,15 +79,12 @@ CONST
   STAT_H =  16;
   DRAW_H = SCR_H - STAT_H;   { 184 renderable rows }
 
-  MAX_ITER = 64;
-
 { ---------------------------------------------------------------
   Colour ramp: 7 perceptual stops (dark blue -> deep blue ->
   cyan -> green-yellow -> orange -> red -> warm white).
 
-  Stage 1 samples it at 16 positions (banding ramp, indices
-  16-31).  Later stages sample it densely at 16-190 for smooth
-  CEG Mode D gradients.
+  Smooth colouring samples it densely at indices 16-190 (175
+  samples).  Palette 0-15 = standard VGA colours (UI).
   --------------------------------------------------------------- }
 CONST
   N_STOPS = 7;
@@ -99,8 +96,8 @@ CONST
   STOPS_B : ARRAY[0..N_STOPS - 1] OF Byte =
     ( 90, 170, 220,  60,  40,  30, 210 );
 
-  FIRST_RAMP = 16;   { palette 0-15 = standard VGA colours (UI) }
-  BAND_N     = 16;   { Stage 1: 16 banding samples = indices 16-31 }
+  FIRST_RAMP =  16;   { palette 0-15 = standard VGA colours (UI) }
+  RAMP_N     = 175;   { dense samples = indices 16-190 }
 
 { ---------------------------------------------------------------
   Demo state
@@ -111,6 +108,7 @@ VAR
   Ch     : Char;
   MX, MY : TFloat;
   MZoom  : TFloat;
+  MaxIter : Integer;
 
 { ---------------------------------------------------------------
   ScrPut - bounds-checked pixel write.
@@ -176,45 +174,74 @@ BEGIN
 END;
 
 {---------------------------------------------------------------
-  IterToCol - map Mandelbrot iteration count to palette index.
+  MuToCol - map smooth iteration count mu to palette index.
 
-  Stage 1: MAX_ITER maps to the brightest banding sample,
-  0 = in-set (standard black, index 0).
-  16 bands: index = 16 + (iter-1)*15 div (MAX_ITER-1).
+  mu < 0   = in-set (black, index 0).
+  mu >= 0  = ramp position mu/MaxIter, clamped, nearest of the
+  175 dense ramp samples (indices 16-190).
 ---------------------------------------------------------------}
-FUNCTION IterToCol(Iter : Integer) : Byte;
+FUNCTION MuToCol(Mu : TFloat) : Byte;
+VAR
+  T : TFloat;
+  Idx : Integer;
 BEGIN
-  if Iter = 0 then
-    IterToCol := 0
+  if Mu < 0.0 then
+    MuToCol := 0
   else
-    IterToCol := FIRST_RAMP + (Iter - 1) * (BAND_N - 1) div (MAX_ITER - 1);
+  begin
+    T := Mu / MaxIter;
+    if T > 1.0 then T := 1.0;
+    Idx := FIRST_RAMP + Round(T * (RAMP_N - 1));
+    MuToCol := Idx;
+  end;
 END;
 
 { ===============================================================
   Mandelbrot
   =============================================================== }
 
-FUNCTION IterMandel(CX, CY : TFloat) : Integer;
+{---------------------------------------------------------------
+  SmoothMandel - Mandelbrot iteration with smooth escape count.
+
+  Returns mu = I + 1 - log2(log2(|z|)) for out-set points (I =
+  first iteration where |z| > 2, |z| the magnitude at escape) and
+  mu = -1.0 for in-set points.  mu is continuous: neighbouring
+  pixels differ by fractions of an iteration, which the dense
+  ramp turns into smooth gradients instead of iteration bands.
+
+  log2(x) = Ln(x) / Ln(2) -- all Double math, IIT 3C87 FPU.
+---------------------------------------------------------------}
+CONST
+  LN2 = 0.6931471805599453;
+
+PROCEDURE SmoothMandel(CX, CY : TFloat; VAR Mu : TFloat);
 VAR
   ZX, ZY, ZX2, ZY2 : TFloat;
   I : Integer;
+  Mag : TFloat;
 BEGIN
   ZX := 0.0; ZY := 0.0; ZX2 := 0.0; ZY2 := 0.0;
-  for I := 1 to MAX_ITER do
+  for I := 1 to MaxIter do
   begin
     ZX2 := ZX * ZX;
     ZY2 := ZY * ZY;
-    if ZX2 + ZY2 > 4.0 then begin IterMandel := I; Exit; end;
+    if ZX2 + ZY2 > 4.0 then
+    begin
+      Mag := Sqrt(ZX2 + ZY2);
+      Mu  := I + 1.0 - Ln(Ln(Mag) / LN2) / LN2;
+      Exit;
+    end;
     ZY := 2.0 * ZX * ZY + CY;
     ZX := ZX2 - ZY2 + CX;
   end;
-  IterMandel := 0;
+  Mu := -1.0;
 END;
 
 PROCEDURE RenderMandelbrot;
 VAR
   PX, PY : Integer;
   CX, CY : TFloat;
+  Mu     : TFloat;
 BEGIN
   for PY := 0 to DRAW_H - 1 do
   begin
@@ -222,7 +249,8 @@ BEGIN
     for PX := 0 to SCR_W - 1 do
     begin
       CX := MX + (PX - SCR_W div 2) / MZoom;
-      ScrPut(PX, PY, IterToCol(IterMandel(CX, CY)));
+      SmoothMandel(CX, CY, Mu);
+      ScrPut(PX, PY, MuToCol(Mu));
     end;
   end;
 END;
@@ -276,6 +304,7 @@ CONST
 VAR
   ZoomStr : STRING;
   Line1   : STRING;
+  ItStr   : STRING;
 {$IFDEF HARDWARE}
   Reg     : Registers;
   FontSeg : Word;
@@ -304,8 +333,7 @@ BEGIN
 
   VRamText(Line1, 0, R1Y, 15, FontSeg, FontOfs);
   VRamText('+/-=zoom 8/4/6/2=pan R=redraw ESC=quit',
-           0, R2Y, 7, FontSeg, FontOfs);
-{$ELSE}
+           0, R2Y, 7, FontSeg, FontOfs);{$ELSE}
   SetFillStyle(SolidFill, 0);
   Bar(0, SY, SCR_W - 1, SCR_H - 1);
   SetColor(8);
@@ -313,7 +341,8 @@ BEGIN
   SetTextStyle(DefaultFont, HorizDir, 1);
   SetTextJustify(LeftText, TopText);
   Str(MZoom:7:1, ZoomStr);
-  Line1 := 'Mandelbrot 320x200 plain  z:' + ZoomStr;
+  Str(MaxIter, ItStr);
+  Line1 := 'Mandelbrot 320x200 smooth  z:' + ZoomStr + '  it:' + ItStr;
   SetColor(15);
   OutTextXY(0, R1Y, Line1);
   SetColor(7);
@@ -349,7 +378,7 @@ END;
   =============================================================== }
 
 {---------------------------------------------------------------
-  LoadCegPalette - write banding ramp colours into indices 16-31.
+  LoadCegPalette - write the dense ramp into indices 16-190.
 
   Palette 0-15 (standard VGA colours) is left untouched for the
   UI.  Any write to palette register 191 ($BF) disables CEG --
@@ -368,9 +397,9 @@ VAR
   Reg : Registers;
 {$ENDIF}
 BEGIN
-  for I := 0 to BAND_N - 1 do
+  for I := 0 to RAMP_N - 1 do
   begin
-    Pos := I * 255 div (BAND_N - 1);
+    Pos := I * 255 div (RAMP_N - 1);
     RampColor(Pos, R, G, B);
   {$IFDEF HARDWARE}
     Reg.AX := $1010;           { AH=10h AL=10h: set individual DAC entry }
@@ -408,9 +437,10 @@ BEGIN
 
   LoadCegPalette;
 
-  MX    := -0.75;
-  MY    :=  0.0;
-  MZoom := 120.0;   { 120 px/unit: full set visible at 320x184 }
+  MX      := -0.75;
+  MY      :=  0.0;
+  MZoom   := 120.0;   { 120 px/unit: full set visible at 320x184 }
+  MaxIter := 96;      { grows with zoom, floor 96 cap 384 }
 
   RenderScene;
 
@@ -422,11 +452,16 @@ BEGIN
       case UpCase(Ch) of
         'R': RenderScene;
         '+', '=':
-          begin MZoom := MZoom * 2.0; RenderScene; end;
+          begin
+            MZoom := MZoom * 2.0;
+            if MaxIter < 384 then MaxIter := MaxIter * 2;
+            RenderScene;
+          end;
         '-':
           begin
             MZoom := MZoom / 2.0;
             if MZoom < 20.0 then MZoom := 20.0;
+            if MaxIter > 96 then MaxIter := MaxIter div 2;
             RenderScene;
           end;
         '4': begin MX := MX - 0.5*(SCR_W/MZoom); RenderScene; end;
