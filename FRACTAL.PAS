@@ -204,15 +204,18 @@ VAR
   Seg, SegEnd, SegStart : Integer;
   Frac : Integer;
   I0, I1 : Integer;
+  Found : Boolean;
 BEGIN
+  { TP 5.5/6.0-safe segment search: no Break (TP 7.0+ only) }
+  Found := False;
   Seg := 0;
   for I1 := 1 to N_STOPS - 1 do
   begin
     SegEnd := I1 * 255 div (N_STOPS - 1);
-    if Pos <= SegEnd then
+    if (not Found) and (Pos <= SegEnd) then
     begin
       Seg := I1;
-      Break;
+      Found := True;
     end;
   end;
   if Seg = 0 then
@@ -228,9 +231,11 @@ BEGIN
   else
     Frac := (Pos - SegStart) * 256 div (SegEnd - SegStart);
   if Frac > 256 then Frac := 256;
-  R := Byte(STOPS_R[I0] + (STOPS_R[Seg] - STOPS_R[I0]) * Frac div 256);
-  G := Byte(STOPS_G[I0] + (STOPS_G[Seg] - STOPS_G[I0]) * Frac div 256);
-  B := Byte(STOPS_B[I0] + (STOPS_B[Seg] - STOPS_B[I0]) * Frac div 256);
+  { LongInt intermediates: Byte*Byte*Frac can exceed the 16-bit
+    signed Integer range on TP (e.g. 180*256 = 46080) }
+  R := Byte(STOPS_R[I0] + LongInt(STOPS_R[Seg] - STOPS_R[I0]) * Frac div 256);
+  G := Byte(STOPS_G[I0] + LongInt(STOPS_G[Seg] - STOPS_G[I0]) * Frac div 256);
+  B := Byte(STOPS_B[I0] + LongInt(STOPS_B[Seg] - STOPS_B[I0]) * Frac div 256);
 END;
 
 {---------------------------------------------------------------
@@ -409,7 +414,8 @@ BEGIN
       end;
     end;
 
-    { ── Pass 2: group by LowIdx into runs, encode ── }
+    { ── Pass 2: group by LowIdx into runs, encode ──
+      TP 5.5/6.0-safe: if/else instead of Continue (TP 7.0+ only) }
     PX := 0;
     while PX < SCR_W do
     begin
@@ -419,9 +425,9 @@ BEGIN
         CegSetPixel(PX, PY, 0);
         Inc(StatNonBlend);
         Inc(PX);
-        Continue;
-      end;
-
+      end
+      else
+      begin
       RunStart := PX;
       Lo := LowIdx[PX];
       { Extend run while same low index and not in-set }
@@ -476,6 +482,7 @@ BEGIN
       end;
 
       Inc(PX);
+      end;   { else: run-encode branch }
     end;
   end;
 END;

@@ -489,6 +489,7 @@ VAR
   I, J : Integer;
   Idx : Integer;
   R, G, B : Byte;
+  Found : Boolean;
   PosF : TFloat;
   S0I, S1I : Integer;
   Frac : TFloat;
@@ -499,14 +500,15 @@ BEGIN
   for I := 0 to CEG_RAMP_N - 1 do
   begin
     Idx := I;  { 0-based within ramp }
-    { Find the segment containing Idx }
+    { Find the segment containing Idx (TP 6.0-safe: no Break, use flag) }
     S0I := 0;
+    Found := False;
     for J := 0 to NS - 2 do
     begin
-      if (Idx >= STOPS[J, 0]) and (Idx <= STOPS[J+1, 0]) then
+      if (not Found) and (Idx >= STOPS[J, 0]) and (Idx <= STOPS[J+1, 0]) then
       begin
         S0I := J;
-        Break;
+        Found := True;
       end;
     end;
     { Interpolate between S0I and S0I+1 }
@@ -558,7 +560,7 @@ BEGIN
   CamUX := 0.0;  CamUY := 1.0;  CamUZ := 0.0;
   CamFX := 0.0;  CamFY := 0.0;  CamFZ := 1.0;
   CamOX := 0.0;  CamOY := 3.5;  CamOZ := -9.0;
-  Aspect := TFloat(CEG_SCR_W) / TFloat(CEG_DRAW_H);
+  Aspect := CEG_SCR_W / CEG_DRAW_H;  { int/int = Real in TP and FPC }
 
   { 3 billiard balls: red, yellow, blue.
     Radius 1.5 (doubled again from 1.0).  Centres raised to y=1.5

@@ -1,0 +1,916 @@
+{===================================================================
+  CEGMODE.INC  --  Edsun CEG-DSP-DAC Driver Include
+                   ADV7141 / ADV7146 / ADV7148
+
+  Purpose
+  -------
+  Drop-in RAMDAC replacement for ISA VGA cards.  The chip
+  integrates a 256-entry colour lookup table, three 8-bit DACs and
+  an on-board DSP that intercepts the VGA pixel stream and performs
+  real-time anti-aliasing ("dejagging") by interpreting specially
+  encoded pixel values in VRAM as blend commands.
+
+  Historical context
+  ------------------
+  First shipping products (PC Magazine, February 12, 1991):
+    Icon PhotoBoard     $475   Tseng ET4000  1 MB DRAM  55 MHz DAC
+    Northgate SlimLine  $3349  ATI 28800    512 KB VRAM  55 MHz DAC
+  AutoCAD driver: Panacea Computer Graphics Software (ADI display
+  list driver, DLD).  Drawing overhead: ~10-20% per Edsun Labs.
+  Validated hardware: ECS 386A / Intel 386DX-25 / IIT 3C87-25 /
+  WD90C00-JK SVGA / ADV7146KN50 CEG RAM-DAC.
+
+  Primary sources
+  ---------------
+  [DS]  ADV7141/ADV7146/ADV7148 Datasheet, Analog Devices, Rev.0
+        (scanned, OCR'd September 2026 -- authoritative)
+  [KW]  Achim Kalwa, "Alles paletti", c't 11/91 (Heise Verlag)
+        Listings Kasten 8-10.  Note: Kalwa's colour naming convention
+        for blend codes is INVERTED relative to the datasheet (see
+        "Blend formula" section below).
+
+  CEG encoding methods  [DS Table XV]
+  ------------------------------------
+  The datasheet defines three encoding methods and valid mode bytes:
+
+    Method       Mode  DPL  PixRep  Description
+    Basic-8         5   no    no    16 colours + 8 mixes, 8-bit pixel
+    Basic-8         6   no   yes    + pixel replication compensation
+    Advanced-4      9   no    no    8 colours + 8 mixes, 4-bit pixel
+    Advanced-4     10   no   yes    + pixel replication compensation
+    Advanced-4     11  yes   yes    + dynamic palette load + pix rep
+    Advanced-8     13   no    no    223 colours + 32 mixes, 8-bit pixel
+    Advanced-8     14   no   yes    + pixel replication compensation
+    Advanced-8     15  yes    no    + dynamic palette load
+
+  NOT IN DATASHEET: mode byte 1 (CEG_A below).  The Kalwa article
+  lists CEG_A=1 but Table XV of [DS] contains no entry for mode 1.
+  Using mode 1 on the ADV7141/7146/7148 may produce undefined
+  behaviour.  CEG_A is retained here only for Kalwa listing
+  compatibility; do not use it in new code.
+
+  Blend formula  [DS p.2876, Table X, Table XI]
+  ----------------------------------------------
+  The chip computes, for each of R, G, B:
+
+    Output = ( Color_B * Mix  +  Color_A * (31 - Mix)  +  16 ) / 31
+
+  where Mix is the 5-bit mix field (0..31), +16 is a rounding term
+  (equivalent to rounding to nearest integer rather than truncating),
+  and division is integer.
+
+  Color A = the OLD colour already present in VRAM on that scanline.
+  Color B = the NEW colour just written (the blend target).
+
+  Advanced-4 (Mode C / 4-bit pixel) mix codes  [DS Table X]:
+    Code  8:  Mix= 0  ->  31/31 Color A  +  0/31 Color B  (pure old)
+    Code  9:  Mix= 4  ->  27/31 Color A  +  4/31 Color B
+    Code 10:  Mix= 9  ->  22/31 Color A  +  9/31 Color B
+    Code 11:  Mix=13  ->  18/31 Color A  + 13/31 Color B
+    Code 12:  Mix=18  ->  13/31 Color A  + 18/31 Color B
+    Code 13:  Mix=22  ->   9/31 Color A  + 22/31 Color B
+    Code 14:  Mix=27  ->   4/31 Color A  + 27/31 Color B
+    Code 15:  Mix=31  ->   0/31 Color A  + 31/31 Color B  (pure new)
+
+  Mix field for code C in Advanced-4: Mix = (C - 8) * 31 / 7
+  (rounded to nearest: 0, 4, 9, 13, 18, 22, 27, 31)
+
+  Advanced-8 (Mode D / 8-bit pixel) mix codes  [DS Table XI]:
+    Code 192:  Mix= 0  ->  pure Color A  (100% old background)
+    Code 223:  Mix=31  ->  pure Color B  (100% new foreground)
+  Mix field for code C in Advanced-8: Mix = C - 192  (0..31)
+
+  Kalwa naming discrepancy [KW vs DS]:
+    Kalwa calls the LINE colour "new" and the BACKGROUND "old".
+    The datasheet calls the same line colour Color A (= old, already
+    in VRAM from a prior write) and the background Color B (= new,
+    the context pixel just before the line pixel on the scanline).
+    Kalwa's formula  "new fraction = (46 - 2*code) / 32"  gives the
+    fraction of his "new" (= line / Color A in DS terms).
+    The directions agree; the denominators differ (32 vs 31), causing
+    a maximum blend error of ~3% -- visually negligible.
+    This include uses the datasheet formula (/31, +16 rounding) in
+    the emulation path for accuracy.
+
+  CEG Mode C scanline suppression  (confirmed: raytest4.bmp)
+  -----------------------------------------------------------
+  The ADV7146 processes VRAM left-to-right during each display scan.
+  On each scanline the FIRST pixel of a new colour is SUPPRESSED:
+  the chip records it as the new Color B and outputs a dim blend
+  in its place.  The visible blend transition appears at the NEXT
+  pixel position (X+1).  For Y-dominant Bresenham lines (one pixel
+  per scanline), the draw path must write an extra Color pixel at
+  X+SX on each new scanline to force the chip to emit the blend at
+  the intended position.  See DrawCegLine in MYSTIFY/LINETEST/RAYTEST.
+
+  Key sequence  [DS Table XIV, Appendix A]
+  -----------------------------------------
+  Activation: three groups of three palette data bytes, each
+  preceded by writing address 222 ($DE) to port $03C7h:
+    Group 1: $43 $45 $47  ('C' 'E' 'G')
+    Group 2: $45 $44 $53  ('E' 'D' 'S')
+    Group 3: $55 $4E Mode ('U' 'N' <mode>)
+  Full sequence spells "CEGEDSUN" + mode byte.
+
+  Deactivation:
+    [DS]: write 223 ($DF) to port $03C8h (write addr), then 0 to $03C9h.
+    [KW]: write 191 ($BF) to port $03C7h (read  addr), then 0 to $03C9h.
+    Both work on validated hardware (ADV7146KN50).  This code uses the
+    Kalwa sequence ($BF / $03C7h) since it is hardware-validated here.
+    The discrepancy may indicate that multiple reserved palette locations
+    trigger the CEG disable on the ADV7146.
+
+  Compiler targets
+  ----------------
+  FPC defined  ->  EMULATION:  software blend via ptcgraph, 24-bit RGB
+  FPC absent   ->  HARDWARE:   direct port I/O to the ADV714x chip
+===================================================================}
+
+{$IFDEF FPC}
+  {$DEFINE EMULATION}
+{$ELSE}
+  {$DEFINE HARDWARE}
+{$ENDIF}
+
+CONST
+  { ── CEG disable ── }
+  NO_CEG  = 0;    { standard VGA DAC, full speed, no blending             }
+
+  { ── Valid mode bytes per ADV7141/7146/7148 datasheet Table XV ── }
+  CEG_B   = 5;    { Basic-8,    8-bit pixel, 16 colours + 8 mixes         }
+                  { (Kalwa calls this CEG_B; DS: Basic-8, no DPL/rep)     }
+  CEG_C   = 9;    { Advanced-4, 4-bit pixel,  8 colours + 8 mixes  [DS]  }
+  CEG_D   = 13;   { Advanced-8, 8-bit pixel, 223 colours + 32 mixes [DS] }
+
+  { ── NOT IN DATASHEET -- Kalwa article only ── }
+  CEG_A   = 1;    { [KW] only -- mode 1 absent from DS Table XV.          }
+                  { May produce undefined behaviour on ADV7141/7146/7148. }
+                  { Retained solely for compatibility with Kalwa listings. }
+
+  { ── Attribute add-ons (OR into mode byte) ── }
+  EDP_OFF = 0;    { Dynamic Palette Load OFF (default)                     }
+  REP_OFF = 0;    { Pixel Replication Compensation OFF (default)           }
+  EDP_ON  = 2;    { Dynamic Palette Load ON  [DS: DPL attribute]          }
+  REP_ON  = 1;    { Pixel Replication Compensation ON  [DS: PixRep attr]  }
+
+  { ── Aliases matching Kalwa article (c't 11/91 Kasten 10) ──
+    CEG_DEMO.PAS and EDP_DEMO.PAS use bare EDP and REP constants.       }
+  EDP     = 2;
+  REP     = 1;
+
+  { Standard VGA 16-colour palette, 8-bit per channel (0..255).
+    Source: BIOS default palette for modes 0Dh, 0Eh, 10h, 12h.
+    The ADV7146 DAC is 6-bit; these values are the 6-bit entries
+    left-shifted by 2 (i.e. multiplied by 4, then the low 2 bits
+    are replicated by BIOS to give full 8-bit range).
+    Used by the emulation path to compute real-time blend output. }
+  VGA_PAL_R : ARRAY[0..15] OF Byte = (
+      0,   0,   0,   0, 168, 168, 168, 168,
+     84,   0,   0,   0, 255, 255, 255, 255
+  );
+  VGA_PAL_G : ARRAY[0..15] OF Byte = (
+      0,   0, 168, 168,   0,   0, 168, 168,
+     84,   0,   0, 255,   0,   0, 255, 255
+  );
+  VGA_PAL_B : ARRAY[0..15] OF Byte = (
+      0, 168,   0, 168,   0, 168,   0, 168,
+     84, 255, 255, 255,   0, 255,   0, 255
+  );
+
+VAR
+  CegActive   : Byte;   { currently active mode byte (0 = NO_CEG)      }
+  CegOldColor : Byte;   { Color A: "old" colour (background, in VRAM)  }
+  CegNewColor : Byte;   { Color B: "new" colour (foreground, just set) }
+
+  { ── Emulation-only: virtual 256-entry palette + true-colour flag ──
+    The ADV7146 DAC computes blends from its 256-entry CLUT at the
+    display output, producing more visible colours than the 256-entry
+    palette can hold.  An 8bpp indexed ptcgraph mode cannot emulate
+    this (256 colours is a hard ceiling).  Instead the emulation path
+    runs in a 32bpp DirectColor ptcgraph mode and mirrors the DAC's
+    CLUT in these arrays; CegSetPixel computes the blend formula in
+    software and emits packed 0xRRGGBB pixels.
+
+    CegPalInit is set by CegEnsurePalInit (called lazily on first
+    CegSetPixel / CegSetPalette).  CegTrueColor reflects the active
+    ptcgraph mode: TRUE for 32bpp DirectColor (GetMaxColor > 256),
+    FALSE for 8bpp indexed (solids pass through as palette indices,
+    blends fall back to a dim low-byte approximation).             }
+  CegPalR      : ARRAY[0..255] OF Byte;
+  CegPalG      : ARRAY[0..255] OF Byte;
+  CegPalB      : ARRAY[0..255] OF Byte;
+  CegPalInit   : Boolean;
+  CegTrueColor : Boolean;
+
+{---------------------------------------------------------------
+  SetCegMode  --  Activate or deactivate a CEG operating mode
+
+  Activation key sequence  [DS Table XIV, Appendix A]:
+    Three hops; each hop writes address 222 ($DE) to port $03C7h
+    (read address register), then three data bytes to $03C9h.
+    The 8 data bytes spell "CEGEDSUN" followed by the mode byte.
+    The sequence must not be interrupted by any other palette access.
+
+  Deactivation:
+    This code uses the Kalwa method: write $BF (191) to port $03C7h
+    then $00 to $03C9h.  Hardware-validated on ADV7146KN50.
+    The datasheet specifies writing address 223 ($DF) to $03C8h then
+    $00 to $03C9h; both sequences disable CEG on the test hardware.
+    See header "Deactivation" for full discussion.
+
+  Mode byte: use CEG_B, CEG_C, CEG_D (+ optional EDP_ON / REP_ON).
+  CEG_A = 1 is NOT in the datasheet mode table -- avoid in new code.
+  Pass NO_CEG (0) to return to standard VGA DAC compatibility mode.
+---------------------------------------------------------------}
+PROCEDURE SetCegMode(Mode : Byte);
+BEGIN
+  {$IFDEF HARDWARE}
+  if Mode = NO_CEG then
+  begin
+    { Kalwa deactivation: write $BF to read-address port, then $00.
+      Hardware-validated.  DS alternative: $DF to $03C8h then $00.
+      Both disable the CEG logic on the ADV7146KN50. }
+    Port[$03C7] := $BF;
+    Port[$03C9] := $00;
+    CegActive := NO_CEG;
+    Exit;
+  end;
+
+  { Activation: 3-hop "CEGEDSUN" handshake [DS Table XIV] }
+  { Hop 1 -- address 222, data: 'C'=$43  'E'=$45  'G'=$47 }
+  Port[$03C7] := $DE;          { $DE = 222 = read address register   }
+  Port[$03C9] := $43;          { 'C' = 67                            }
+  Port[$03C9] := $45;          { 'E' = 69                            }
+  Port[$03C9] := $47;          { 'G' = 71                            }
+
+  { Hop 2 -- address 222, data: 'E'=$45  'D'=$44  'S'=$53 }
+  Port[$03C7] := $DE;
+  Port[$03C9] := $45;          { 'E' = 69                            }
+  Port[$03C9] := $44;          { 'D' = 68                            }
+  Port[$03C9] := $53;          { 'S' = 83                            }
+
+  { Hop 3 -- address 222, data: 'U'=$55  'N'=$4E  <mode> }
+  Port[$03C7] := $DE;
+  Port[$03C9] := $55;          { 'U' = 85                            }
+  Port[$03C9] := $4E;          { 'N' = 78                            }
+  Port[$03C9] := Mode;         { mode byte from Table XV             }
+  {$ENDIF}
+
+  CegActive   := Mode;
+  CegOldColor := 0;
+  CegNewColor := 0;
+END;
+
+{---------------------------------------------------------------
+  SetVgaPalette  --  Load the standard 16-colour VGA palette
+
+  Uses BIOS INT 10h AX=$1012 (set block of DAC registers) to
+  write palette entries 0..15 with the standard EGA/VGA colours.
+  Must be called BEFORE activating any CEG mode: writing palette
+  register 191 ($BF) or 223 ($DF) while CEG is already active
+  would accidentally disable it.
+---------------------------------------------------------------}
+PROCEDURE SetVgaPalette;
+{$IFDEF HARDWARE}
+VAR
+  Reg : Registers;
+  Pal : ARRAY[0..47] OF Byte;
+  i   : Integer;
+{$ENDIF}
+BEGIN
+  {$IFDEF HARDWARE}
+  for i := 0 to 15 do
+  begin
+    Pal[i*3+0] := VGA_PAL_R[i];
+    Pal[i*3+1] := VGA_PAL_G[i];
+    Pal[i*3+2] := VGA_PAL_B[i];
+  end;
+  Reg.AX := $1012;
+  Reg.BX := 0;
+  Reg.CX := 16;
+  Reg.ES := Seg(Pal);
+  Reg.DX := Ofs(Pal);
+  Intr($10, Reg);
+  {$ENDIF}
+END;
+
+{---------------------------------------------------------------
+  SetVideoMode  --  Set VGA video mode via BIOS INT 10h AH=00h
+
+  Common modes compatible with CEG:
+    $12 = 640x480  16-colour planar  (CEG Advanced-4, mode 12h)
+    $13 = 320x200  256-colour packed (CEG Advanced-8, mode 13h)
+    $0D = 320x200  16-colour planar
+    $0E = 640x200  16-colour planar
+    $10 = 640x350  16-colour planar
+
+  Skipped if BIOSGRAF.INC was included first (that file defines
+  SetVideoMode using the Kalwa article's global Reg variable).
+---------------------------------------------------------------}
+{$IFNDEF BIOSGRAF_INC}
+PROCEDURE SetVideoMode(Mode : Byte);
+{$IFDEF HARDWARE}
+VAR
+  Reg : Registers;
+{$ENDIF}
+BEGIN
+  {$IFDEF HARDWARE}
+  Reg.AH := $00;
+  Reg.AL := Mode;
+  Intr($10, Reg);
+  {$ENDIF}
+END;
+{$ENDIF}
+
+{---------------------------------------------------------------
+  CegPackColor  --  pack 8-bit R,G,B into a 32bpp PutPixel colour
+
+  ptcgraph 32bpp (DirectColor) modes take a packed 0xRRGGBB LongInt
+  as the PutPixel colour argument.  Used by the emulation path of
+  CegSetPixel / CegBlendPixel to emit true-colour pixels that the
+  8bpp indexed modes cannot represent.
+---------------------------------------------------------------}
+FUNCTION CegPackColor(R, G, B : Byte) : LongInt;
+BEGIN
+  CegPackColor := (LongInt(R) SHL 16) OR (LongInt(G) SHL 8) OR LongInt(B);
+END;
+
+{---------------------------------------------------------------
+  CegEnsurePalInit  --  lazy one-time setup of the virtual palette
+
+  Seeds entries 0..15 from the standard VGA palette (VGA_PAL_*) and
+  zeroes 16..255; the caller fills the rest via CegSetPalette.  Also
+  probes the active ptcgraph mode so CegSetPixel knows whether to
+  emit packed-RGB PutPixels (32bpp) or palette-index PutPixels (8bpp).
+---------------------------------------------------------------}
+PROCEDURE CegEnsurePalInit;
+VAR
+  I : Integer;
+BEGIN
+  if CegPalInit then Exit;
+  for I := 0 to 255 do
+  begin
+    CegPalR[I] := 0;
+    CegPalG[I] := 0;
+    CegPalB[I] := 0;
+  end;
+  for I := 0 to 15 do
+  begin
+    CegPalR[I] := VGA_PAL_R[I];
+    CegPalG[I] := VGA_PAL_G[I];
+    CegPalB[I] := VGA_PAL_B[I];
+  end;
+  {$IFDEF EMULATION}
+  CegTrueColor := (GetMaxColor > 256);
+  {$ENDIF}
+  CegPalInit := True;
+END;
+
+{---------------------------------------------------------------
+  RawSetPixel  --  Write one pixel via BIOS INT 10h AH=0Ch
+
+  The value written to VRAM is interpreted by the CEG chip during
+  the display scan:
+    Advanced-4 (Mode C): 0-7 = solid colour, 8-15 = blend code
+    Advanced-8 (Mode D): 0-190, 224-255 = solid; 192-223 = blend
+  This is the low-level write used by CegSetPixel and CegBlendPixel
+  on the hardware path.  ~2000 cycles on 386DX-25 (BIOS overhead).
+  MYSTIFY/LINETEST/RAYTEST use VgaPixel (direct VRAM, ~50 cycles).
+---------------------------------------------------------------}
+PROCEDURE RawSetPixel(X, Y : Word; Color : Byte);
+{$IFDEF HARDWARE}
+VAR
+  Reg : Registers;
+{$ENDIF}
+BEGIN
+  {$IFDEF HARDWARE}
+  Reg.AH := $0C;
+  Reg.AL := Color;
+  Reg.BH := 0;
+  Reg.CX := X;
+  Reg.DX := Y;
+  Intr($10, Reg);
+  {$ENDIF}
+END;
+
+{---------------------------------------------------------------
+  CegSetPixel  --  Write a solid or blend pixel
+
+  Hardware path: passes ColorIdx directly to RawSetPixel.
+    In CEG mode the chip interprets the value:
+      Advanced-4 (Mode C):
+        0-7   = solid colour  -> chip records Color A or Color B
+        8-15  = blend code    -> chip interpolates A and B
+      Advanced-8 (Mode D):
+        0-190, 224-255 = solid colour
+        192-223        = blend code
+        191            = DPL (dynamic palette load) op code  [DS p.2883]
+
+  Emulation path (FPC):
+    Solid pixels (0-7 in Mode C; 0-190 / 224-255 in Mode D) are
+    written with PutPixel using the palette colour directly.
+    Blend codes are evaluated using the datasheet formula  [DS p.2876]:
+
+      Output = ( Color_B * Mix  +  Color_A * (31 - Mix)  +  16 ) / 31
+
+    where Color A = CegOldColor (background already on scanline),
+          Color B = CegNewColor (foreground line colour),
+          Mix     = blend field derived from the code (see header).
+
+    The +16 rounding term implements round-to-nearest rather than
+    truncation, matching the chip's integer arithmetic  [DS p.2876].
+
+    Naming note  [KW vs DS]: Kalwa labels the line colour "new" and
+    the background "old"; the datasheet labels them Color A (old/bg)
+    and Color B (new/fg) respectively.  CegOldColor / CegNewColor
+    follow the Kalwa convention (Old=line, New=background) in the
+    variable names but the emulation formula uses the datasheet
+    fractions correctly -- see CegBlendPixel for the mapping.
+---------------------------------------------------------------}
+PROCEDURE CegSetPixel(X, Y : Integer; ColorIdx : Byte);
+VAR
+  Mix          : Integer;   { 5-bit mix field from code (0..31)        }
+  R, G, B      : Integer;   { computed output channel values (0..255)  }
+BEGIN
+  {$IFDEF HARDWARE}
+  RawSetPixel(X, Y, ColorIdx);
+  {$ELSE}
+  { ── Emulation path (true-colour rasterizer) ──
+    Mirrors the ADV7146 DAC: a 256-entry CLUT (CegPalRGB) plus the
+    datasheet blend formula (B*Mix + A*(31-Mix) + 16) / 31 computed
+    per pixel.  In a 32bpp ptcgraph mode (CegTrueColor = TRUE) the
+    result is emitted as a packed 0xRRGGBB PutPixel -- the only way to
+    show more than 256 distinct colours.  In an 8bpp indexed mode
+    solids pass through as palette indices (correct) and blends fall
+    back to the low-byte of the packed RGB (a dim approximation).    }
+  CegEnsurePalInit;
+
+  if CegActive = NO_CEG then
+  begin
+    { Compatibility mode: solid colour, no blending }
+    if CegTrueColor then
+      PutPixel(X, Y, CegPackColor(CegPalR[ColorIdx], CegPalG[ColorIdx], CegPalB[ColorIdx]))
+    else
+      PutPixel(X, Y, ColorIdx);
+    CegOldColor := ColorIdx;
+    CegNewColor := ColorIdx;
+  end
+
+  else if (CegActive = CEG_C) or (CegActive = CEG_C + REP_ON) or
+          (CegActive = CEG_C + EDP_ON + REP_ON) then
+  begin
+    { Advanced-4 (Mode C): 4-bit pixel, codes 0-7 solid, 8-15 blend }
+    if ColorIdx < 8 then
+    begin
+      { Solid colour }
+      if CegTrueColor then
+        PutPixel(X, Y, CegPackColor(CegPalR[ColorIdx], CegPalG[ColorIdx], CegPalB[ColorIdx]))
+      else
+        PutPixel(X, Y, ColorIdx);
+      CegOldColor := ColorIdx;
+      CegNewColor := ColorIdx;
+    end
+    else if (ColorIdx >= 8) and (ColorIdx <= 15) then
+    begin
+      { Blend code: compute Mix field  [DS Table X]
+        Code 8 -> Mix=0  (100% Color A = background)
+        Code 15-> Mix=31 (100% Color B = foreground)
+        Integer table: 0,4,9,13,18,22,27,31 for codes 8..15. }
+      case ColorIdx of
+         8: Mix :=  0;
+         9: Mix :=  4;
+        10: Mix :=  9;
+        11: Mix := 13;
+        12: Mix := 18;
+        13: Mix := 22;
+        14: Mix := 27;
+        else Mix := 31;  { code 15 }
+      end;
+      { DS formula: Output=(Color_B*Mix + Color_A*(31-Mix) + 16) / 31
+        Color A = CegOldColor (background), Color B = CegNewColor (fg).
+        Reads from the virtual 256-entry CLUT, NOT VGA_PAL_* (which is
+        only 16 entries and would overrun for Mode D indices > 15). }
+      R := (CegPalR[CegNewColor] * Mix +
+            CegPalR[CegOldColor] * (31 - Mix) + 16) div 31;
+      G := (CegPalG[CegNewColor] * Mix +
+            CegPalG[CegOldColor] * (31 - Mix) + 16) div 31;
+      B := (CegPalB[CegNewColor] * Mix +
+            CegPalB[CegOldColor] * (31 - Mix) + 16) div 31;
+      if CegTrueColor then
+        PutPixel(X, Y, CegPackColor(R, G, B))
+      else
+        PutPixel(X, Y, (R SHL 16) OR (G SHL 8) OR B);
+    end;
+    { Codes > 15 in Mode C: undefined -- ignore silently }
+  end
+
+  else if (CegActive = CEG_D) or (CegActive = CEG_D + REP_ON) or
+          (CegActive = CEG_D + EDP_ON) then
+  begin
+    { Advanced-8 (Mode D): 8-bit pixel, codes 0-190/224-255 solid,
+      192-223 blend, 191 = DPL op code (handled externally).       }
+    if (ColorIdx <= 190) or (ColorIdx >= 224) then
+    begin
+      { Solid colour }
+      if CegTrueColor then
+        PutPixel(X, Y, CegPackColor(CegPalR[ColorIdx], CegPalG[ColorIdx], CegPalB[ColorIdx]))
+      else
+        PutPixel(X, Y, ColorIdx);
+      CegOldColor := ColorIdx;
+      CegNewColor := ColorIdx;
+    end
+    else if (ColorIdx >= 192) and (ColorIdx <= 223) then
+    begin
+      { Mix field for Advanced-8: Mix = Code - 192  (range 0..31)
+        Code 192 -> Mix=0  (100% Color A = background)
+        Code 223 -> Mix=31 (100% Color B = foreground)
+        DS formula: Output=(B*Mix + A*(31-Mix) + 16) / 31          }
+      Mix := ColorIdx - 192;
+      R := (CegPalR[CegNewColor] * Mix +
+            CegPalR[CegOldColor] * (31 - Mix) + 16) div 31;
+      G := (CegPalG[CegNewColor] * Mix +
+            CegPalG[CegOldColor] * (31 - Mix) + 16) div 31;
+      B := (CegPalB[CegNewColor] * Mix +
+            CegPalB[CegOldColor] * (31 - Mix) + 16) div 31;
+      if CegTrueColor then
+        PutPixel(X, Y, CegPackColor(R, G, B))
+      else
+        PutPixel(X, Y, (R SHL 16) OR (G SHL 8) OR B);
+    end;
+    { Code 191 = DPL op code: the next 4 pixels contain a new palette
+      entry.  DPL handling is the caller's responsibility; this
+      procedure ignores the op code pixel itself (displays nothing),
+      which approximates the chip's behaviour of repeating the
+      preceding colour in place of the DPL sequence  [DS p.2883].   }
+  end;
+  { Other active modes (CEG_B, CEG_A): not yet emulated -- fall through
+    silently.  Hardware path handles them correctly.                   }
+  {$ENDIF}
+END;
+
+{---------------------------------------------------------------
+  CegBlendPixel  --  Emit a blend pixel between the current pair
+
+  Ratio 0.0 -> pure Color A (old/background) -- off-line edge pixel
+  Ratio 1.0 -> pure Color B (new/foreground) -- on-line solid pixel
+
+  NOTE on naming vs. the datasheet  [DS p.2876, Table X]:
+    Color A = CegOldColor = the background colour (Kalwa's "old").
+    Color B = CegNewColor = the foreground line colour (Kalwa's "new").
+    Ratio=0.0 corresponds to DS Mix=0  (code 8,  100% background).
+    Ratio=1.0 corresponds to DS Mix=31 (code 15, 100% foreground).
+    This means Ratio is the "foreground fraction" regardless of the
+    Kalwa/DS naming difference.
+
+  Hardware path:
+    Advanced-4 (Mode C): maps Ratio -> blend code 8..15.
+      Code = 8 + Round(Ratio * 7)
+      Code  8 -> Mix=0  -> 100% background (Ratio=0, pure off-line)
+      Code 15 -> Mix=31 -> 100% foreground (Ratio=1, pure on-line)
+    Advanced-8 (Mode D): maps Ratio -> blend code 192..223.
+      Code = 192 + Round(Ratio * 31)
+
+  Emulation path: delegates to CegSetPixel with the derived code,
+  which applies the datasheet formula directly.
+
+  Clamps Ratio to [0.0..1.0] before mapping.
+---------------------------------------------------------------}
+PROCEDURE CegBlendPixel(X, Y : Integer; Ratio : Real);
+{$IFDEF HARDWARE}
+VAR
+  Code : Integer;
+{$ENDIF}
+BEGIN
+  if Ratio < 0.0 then Ratio := 0.0;
+  if Ratio > 1.0 then Ratio := 1.0;
+
+  {$IFDEF HARDWARE}
+  if (CegActive = CEG_C) or (CegActive = CEG_C + REP_ON) or
+     (CegActive = CEG_C + EDP_ON + REP_ON) then
+  begin
+    { Advanced-4: codes 8..15, Mix=0..31 in 7 steps.
+      Code = 8 + Round(Ratio * 7)
+      Ratio=0.0 -> code 8  (DS Mix=0,  100% Color A = background)
+      Ratio=1.0 -> code 15 (DS Mix=31, 100% Color B = foreground) }
+    Code := 8 + Round(Ratio * 7.0);
+    if Code <  8 then Code :=  8;
+    if Code > 15 then Code := 15;
+    RawSetPixel(X, Y, Code);
+  end
+  else if (CegActive = CEG_D) or (CegActive = CEG_D + REP_ON) or
+          (CegActive = CEG_D + EDP_ON) then
+  begin
+    { Advanced-8: codes 192..223, Mix=0..31 in 31 steps.
+      Code = 192 + Round(Ratio * 31)
+      Ratio=0.0 -> code 192 (Mix=0,  100% Color A = background)
+      Ratio=1.0 -> code 223 (Mix=31, 100% Color B = foreground) }
+    Code := 192 + Round(Ratio * 31.0);
+    if Code < 192 then Code := 192;
+    if Code > 223 then Code := 223;
+    RawSetPixel(X, Y, Code);
+  end
+  else
+  begin
+    { No CEG blend active -- snap to nearest solid colour }
+    if Ratio < 0.5 then
+      RawSetPixel(X, Y, CegOldColor)
+    else
+      RawSetPixel(X, Y, CegNewColor);
+  end;
+  {$ELSE}
+  { Emulation: derive the blend code and delegate to CegSetPixel,
+    which evaluates the datasheet formula (B*Mix+A*(31-Mix)+16)/31. }
+  if (CegActive = CEG_C) or (CegActive = CEG_C + REP_ON) or
+     (CegActive = CEG_C + EDP_ON + REP_ON) then
+    CegSetPixel(X, Y, 8 + Round(Ratio * 7.0))
+  else if (CegActive = CEG_D) or (CegActive = CEG_D + REP_ON) or
+          (CegActive = CEG_D + EDP_ON) then
+    CegSetPixel(X, Y, 192 + Round(Ratio * 31.0))
+  else
+  begin
+    if Ratio < 0.5 then PutPixel(X, Y, CegOldColor)
+                   else PutPixel(X, Y, CegNewColor);
+  end;
+  {$ENDIF}
+END;
+
+{---------------------------------------------------------------
+  CegDefinePair  --  Establish the Color A / Color B blend pair
+
+  Sets CegOldColor (Color A = background) and CegNewColor
+  (Color B = foreground) for subsequent CegBlendPixel calls.
+
+  On the hardware path, also emits both solid pixels to the same
+  screen position so the CEG chip registers the pair on the
+  current scanline before any blend codes arrive.
+
+  Naming convention: OldColor = Color A (background/Kalwa's "old"),
+                     NewColor = Color B (foreground/Kalwa's "new").
+---------------------------------------------------------------}
+PROCEDURE CegDefinePair(OldColor, NewColor : Byte);
+BEGIN
+  CegOldColor := OldColor;
+  CegNewColor := NewColor;
+  {$IFDEF HARDWARE}
+  { Emit Color A then Color B at the same position.
+    The chip records Color A as the background and suppresses Color B,
+    readying the blend context for subsequent mix codes on this row. }
+  RawSetPixel(0, 0, OldColor);
+  RawSetPixel(0, 0, NewColor);
+  {$ENDIF}
+END;
+
+{---------------------------------------------------------------
+  CegSetRGB  --  Write one 24-bit colour to the VGA palette
+
+  Index: palette entry (0..255)
+  R, G, B: 6-bit DAC values (0..63)
+
+  Uses BIOS INT 10h AX=$1010 (set single DAC register).
+  Useful for loading custom colours in Mode D (Advanced-8)
+  where more than 16 colours are required.
+  Must be called before activating CEG mode to avoid accidentally
+  writing to the reserved disable locations (191 or 223).
+---------------------------------------------------------------}
+PROCEDURE CegSetRGB(Index, R, G, B : Byte);
+{$IFDEF HARDWARE}
+VAR
+  Reg : Registers;
+{$ENDIF}
+BEGIN
+  {$IFDEF HARDWARE}
+  Reg.AH := $10;
+  Reg.AL := $10;
+  Reg.BX := Index;
+  Reg.CH := G;
+  Reg.CL := R;
+  Reg.DH := B;
+  Intr($10, Reg);
+  {$ENDIF}
+END;
+
+{---------------------------------------------------------------
+  CegSetPalette  --  write one 8-bit-per-channel palette entry
+
+  Index   : palette entry 0..255
+  R,G,B   : 8-bit-per-channel values (0..255)
+
+  Hardware path: shifts to 6-bit DAC values and calls CegSetRGB
+    (BIOS INT 10h AX=$1010).  Call before SetCegMode to avoid
+    touching the reserved disable locations (191 / 223).
+  Emulation path: stores 8-bit RGB in the virtual palette table so
+    CegSetPixel can compute true-colour blend output.  In 32bpp
+    ptcgraph modes the display is DirectColor and SetRGBPalette is
+    a no-op, so this table is the only place the palette lives.
+
+  Replaces direct SetRGBPalette calls in programs that need the
+  CEG emulation preview to render blends correctly.
+---------------------------------------------------------------}
+PROCEDURE CegSetPalette(Index, R, G, B : Byte);
+BEGIN
+  CegEnsurePalInit;
+  {$IFDEF HARDWARE}
+  CegSetRGB(Index, R SHR 2, G SHR 2, B SHR 2);
+  {$ELSE}
+  CegPalR[Index] := R;
+  CegPalG[Index] := G;
+  CegPalB[Index] := B;
+  {$ENDIF}
+END;
+
+{===================================================================
+  Drawing primitives  --  use CegSetPixel / CegBlendPixel above
+===================================================================}
+
+{---------------------------------------------------------------
+  CegHLine  --  Horizontal blend line from (X1,Y) to (X2,Y)
+
+  Draws a horizontal line that transitions from colour C1 at the
+  left end to colour C2 at the right end using CEG blend codes.
+
+  In datasheet terms:
+    C1 = Color A (old/background) -- the left-side colour
+    C2 = Color B (new/foreground) -- the right-side colour
+  The chip interpolates A->B across the span.
+
+  Hardware pixel sequence (Advanced-4 Mode C)  [DS p.2875-2876]:
+    X1:   solid C1  -- establishes Color A on this scanline
+    X1+1: solid C2  -- chip SUPPRESSES this pixel (records Color B)
+    X1+2..X2: blend codes with Mix increasing from 0 to 31
+               (0 = pure C1/background, 31 = pure C2/foreground)
+
+  The pair (C1 at X1, C2 at X1+1) MUST appear before any blend
+  codes on the scanline.  Earlier versions placed C2 at X2, which
+  left the chip without Color B context at the first blend code,
+  producing gradients toward the wrong colour.
+
+  Software emulation path: CegBlendPixel computes the mix directly;
+  pixel ordering does not matter for correctness in emulation.
+---------------------------------------------------------------}
+PROCEDURE CegHLine(X1, X2, Y : Word; C1, C2 : Byte);
+VAR
+  X    : Word;
+  Len  : Integer;
+  Step : Real;
+  Mix  : Real;
+  Tmp  : Word;
+BEGIN
+  CegOldColor := C1;   { Color A = background / left colour  }
+  CegNewColor := C2;   { Color B = foreground / right colour }
+
+  if X1 = X2 then
+  begin
+    CegSetPixel(X1, Y, C1);
+    Exit;
+  end;
+
+  if X2 < X1 then
+  begin
+    Tmp := X1;  X1 := X2;  X2 := Tmp;
+  end;
+
+  Len := X2 - X1;
+
+  { Establish Color A (background) at X1 }
+  CegSetPixel(X1, Y, C1);
+
+  { Establish Color B (foreground) at X1+1 -- chip suppresses this
+    pixel but registers C2 as the new blend target  [DS p.2876] }
+  if Len >= 1 then
+    CegSetPixel(X1 + 1, Y, C2);
+
+  if Len > 2 then
+  begin
+    { Restore pair state: CegSetPixel for solid pixels updates both
+      CegOldColor and CegNewColor to the written colour, losing C1.
+      Re-establish so CegBlendPixel interpolates C1->C2 correctly. }
+    CegOldColor := C1;
+    CegNewColor := C2;
+    Step := 1.0 / (Len - 1);
+    Mix  := 0.0;
+    for X := X1 + 2 to X2 do
+    begin
+      CegBlendPixel(X, Y, Mix);   { Ratio 0.0=pure C1, 1.0=pure C2 }
+      Mix := Mix + Step;
+    end;
+  end;
+END;
+
+{---------------------------------------------------------------
+  CegLine  --  Bresenham line with CEG anti-aliasing
+
+  Draws a line from (X1,Y1) to (X2,Y2).
+    C1 = foreground line colour (Color B in DS terms = "new")
+    C2 = background colour      (Color A in DS terms = "old")
+
+  The blend ratio at each pixel is derived from the Bresenham
+  error term, giving sub-pixel edge positioning accuracy.
+
+  NOTE: This procedure uses RawSetPixel (BIOS INT 10h, ~2000 cycles
+  per pixel on 386DX-25).  For performance-critical rendering
+  (MYSTIFY, LINETEST, RAYTEST) use the VgaPixel-based DrawCegLine
+  defined in those programs (~50 cycles, direct VRAM Set/Reset).
+
+  NOTE on scanline suppression  [confirmed raytest4.bmp]:
+    This procedure does NOT implement the Y-dominant fix (extra pixel
+    at X+SX for steep lines).  It is suitable for the CEGDEMO info
+    screen and similar static content where a few suppressed pixels
+    are not a problem.  Use DrawCegLine in MYSTIFY/LINETEST/RAYTEST
+    for animated or diagnostic line rendering.
+
+  Known issue in CegLine hardware path:
+    The pre-write of C2 at the endpoint (X2,Y2) is on a different
+    scanline than the walk pixels.  For diagonal lines this means the
+    chip's scanline context is established only at the endpoint, not
+    at each intermediate scanline.  The VgaPixel-based DrawCegLine
+    with LastY tracking handles this correctly per scanline.
+---------------------------------------------------------------}
+PROCEDURE CegLine(X1, Y1, X2, Y2 : Integer; C1, C2 : Byte);
+VAR
+  DX, DY  : Integer;
+  SX, SY  : Integer;
+  Err, E2 : Integer;
+  Blend   : Real;
+  DivB    : Integer;
+BEGIN
+  { C1 = foreground (Color B / "new"), C2 = background (Color A / "old") }
+  CegOldColor := C1;
+  CegNewColor := C2;
+
+  DX := Abs(X2 - X1);
+  DY := Abs(Y2 - Y1);
+
+  { Pre-write endpoints to seed the chip's color registers.
+    C1 at start (foreground), C2 at end (background).
+    Limitation: for diagonal lines this only sets context on the
+    first and last scanlines; intermediate scanlines rely on the
+    chip's state carried over from the previous scanline. }
+  CegSetPixel(X1, Y1, C1);
+  if (X1 <> X2) or (Y1 <> Y2) then
+    CegSetPixel(X2, Y2, C2);
+
+  { Restore pair after endpoint writes (CegSetPixel for solid pixels
+    sets both CegOldColor and CegNewColor to the written colour). }
+  CegOldColor := C1;
+  CegNewColor := C2;
+
+  if X1 < X2 then SX :=  1 else SX := -1;
+  if Y1 < Y2 then SY :=  1 else SY := -1;
+  Err := DX - DY;
+
+  REPEAT
+    if DX >= DY then
+    begin
+      DivB := DY;
+      if DivB = 0 then DivB := 1;
+      Blend := Abs(Err) / DivB;
+    end
+    else
+    begin
+      DivB := DX;
+      if DivB = 0 then DivB := 1;
+      Blend := Abs(Err) / DivB;
+    end;
+    if Blend > 1.0 then Blend := 1.0;
+
+    { Blend=0: pixel is on the geometric line -> full foreground (C1) }
+    { Blend=1: pixel is off the line -> full background (C2)          }
+    if Blend < 0.1 then
+      CegSetPixel(X1, Y1, C1)
+    else
+      CegBlendPixel(X1, Y1, Blend * 0.6);
+
+    if NOT ((X1 = X2) and (Y1 = Y2)) then
+    begin
+      E2 := 2 * Err;
+      if E2 > -DY then begin Err := Err - DY;  X1 := X1 + SX; end;
+      if E2 <  DX then begin Err := Err + DX;  Y1 := Y1 + SY; end;
+    end;
+  UNTIL (X1 = X2) and (Y1 = Y2);
+END;
+
+{---------------------------------------------------------------
+  CegFillRect  --  Filled rectangle with horizontal colour blend
+
+  Fills (X1,Y1)..(X2,Y2) row by row with CegHLine.
+  C1 = left colour, C2 = right colour.
+  If C1 = C2, fills with a solid colour.
+---------------------------------------------------------------}
+PROCEDURE CegFillRect(X1, Y1, X2, Y2 : Word; C1, C2 : Byte);
+VAR
+  Tmp : Word;
+  Y   : Word;
+BEGIN
+  if Y2 < Y1 then begin Tmp := Y1;  Y1 := Y2;  Y2 := Tmp; end;
+  if X2 < X1 then begin Tmp := X1;  X1 := X2;  X2 := Tmp; end;
+  for Y := Y1 to Y2 do
+    CegHLine(X1, X2, Y, C1, C2);
+END;
+
+{---------------------------------------------------------------
+  CegClearScreen  --  Clear the 640x480 screen to one colour
+---------------------------------------------------------------}
+PROCEDURE CegClearScreen(Color : Byte);
+BEGIN
+  CegFillRect(0, 0, 639, 479, Color, Color);
+END;

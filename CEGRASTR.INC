@@ -87,15 +87,18 @@ VAR
   Seg, SegEnd, SegStart : Integer;
   Frac : Integer;
   I0, I1 : Integer;
+  Found : Boolean;
 BEGIN
+  { TP 5.5/6.0-safe segment search: no Break (TP 7.0+ only) }
+  Found := False;
   Seg := 0;
   for I1 := 1 to CEG_N_STOPS - 1 do
   begin
     SegEnd := I1 * 255 div (CEG_N_STOPS - 1);
-    if Pos <= SegEnd then
+    if (not Found) and (Pos <= SegEnd) then
     begin
       Seg := I1;
-      Break;
+      Found := True;
     end;
   end;
   if Seg = 0 then
@@ -111,9 +114,11 @@ BEGIN
   else
     Frac := (Pos - SegStart) * 256 div (SegEnd - SegStart);
   if Frac > 256 then Frac := 256;
-  R := Byte(CEG_STOPS_R[I0] + (CEG_STOPS_R[Seg] - CEG_STOPS_R[I0]) * Frac div 256);
-  G := Byte(CEG_STOPS_G[I0] + (CEG_STOPS_G[Seg] - CEG_STOPS_G[I0]) * Frac div 256);
-  B := Byte(CEG_STOPS_B[I0] + (CEG_STOPS_B[Seg] - CEG_STOPS_B[I0]) * Frac div 256);
+  { LongInt intermediates: Byte*Byte*Frac can exceed the 16-bit
+    signed Integer range on TP }
+  R := Byte(CEG_STOPS_R[I0] + LongInt(CEG_STOPS_R[Seg] - CEG_STOPS_R[I0]) * Frac div 256);
+  G := Byte(CEG_STOPS_G[I0] + LongInt(CEG_STOPS_G[Seg] - CEG_STOPS_G[I0]) * Frac div 256);
+  B := Byte(CEG_STOPS_B[I0] + LongInt(CEG_STOPS_B[Seg] - CEG_STOPS_B[I0]) * Frac div 256);
 END;
 
 { ---------------------------------------------------------------
@@ -181,13 +186,11 @@ BEGIN
   PX := 0;
   while PX < CEG_SCR_W do
   begin
+    { TP 5.5/6.0-safe: if/else instead of Continue (TP 7.0+ only) }
     if LowIdx[PX] < 0 then
+      CegSetPixel(PX, PY, 0)
+    else
     begin
-      CegSetPixel(PX, PY, 0);
-      Inc(PX);
-      Continue;
-    end;
-
     RunStart := PX;
     Lo := LowIdx[PX];
     while (PX + 1 < CEG_SCR_W) and (LowIdx[PX + 1] = Lo) do
@@ -210,6 +213,8 @@ BEGIN
     else
       for X := RunStart to RunEnd do
         CegSetPixel(X, PY, CEG_FIRST_RAMP + LowIdx[X]);
+
+    end;
 
     Inc(PX);
   end;
