@@ -5,11 +5,18 @@
   Lambert diffuse shading + ambient, encoded with the adjacent-pair
   CEG Mode D encoder (CEGRASTR.INC).
 
-  Scene (320x200, mode 13h):
-    - 3 balls (red, yellow, blue) on a checkered floor
-    - Single light source upper-left
-    - Sky background fading from horizon to dark blue
-    - Camera matrix (3x3) for ray direction computation
+  Lighting model (consistent point light):
+    - Single point light at (-3, 8, 2): upper-left, in front of
+      the balls (between camera and balls, clearly above them).
+    - ALL shading uses the per-hit light vector L = LightPos-Hit
+      (normalised), so ball highlights and floor brightness agree
+      with the shadow geometry.
+    - Floor pixels cast a shadow ray toward the light; if a ball
+      blocks it, the floor drops to ambient-only darkness.
+    - Side effects of the point light (free of charge): a bright
+      light pool on the floor under the light, and natural floor
+      darkening toward the horizon (Diffuse = Ly falls with
+      distance).
 
   IIT 3C87 spatial matrix enhancement:
     The IIT 3C87-25 has 24 FP registers in 3 banks of 8 (FSBP0/1/2).
@@ -73,8 +80,8 @@ CONST
   { Scene geometry }
   FLOOR_Y    = 0.0;
   LIGHT_X    = -3.0;
-  LIGHT_Y    =  4.0;
-  LIGHT_Z    =  2.0;
+  LIGHT_Y    =  8.0;   { clearly above the scene -> classic top-left light }
+  LIGHT_Z    =  2.0;   { in front of the balls (z=5..7), behind the camera }
   AMBIENT    = 0.15;
 
   { Camera: FOV ~50 deg, distance 4.0 }
@@ -91,9 +98,6 @@ VAR
   { Ball centres + radii + palette base }
   BallCx, BallCy, BallCz, BallR : ARRAY[0..2] OF TFloat;
   BallPBase : ARRAY[0..2] OF TFloat;
-
-  { Light direction (normalised) }
-  LightNX, LightNY, LightNZ : TFloat;
 
   { Camera matrix: 3 basis vectors (right, up, forward)
     Ray direction = Right * sx + Up * sy + Forward
@@ -188,38 +192,51 @@ BEGIN
 END;
 
 {---------------------------------------------------------------
-  InShadow - test if point P is shadowed by any sphere.
-  Casts a ray from P toward the light; if any sphere lies
-  between, P is in shadow.  Uses the same FSBP banking as
-  the primary ray test so ball 0/1 data stays in their
-  register banks across the test.
+  LightAt - point-light vector from hit point P toward the light.
+  Returns normalised L and the distance to the light.  BOTH the
+  shading (N.L) and the shadow test use this same vector, so the
+  highlight position and the cast shadows always agree -- this is
+  the invariant that makes it read as a real raytrace.
 ---------------------------------------------------------------}
-FUNCTION InShadow(PX, PY, PZ : TFloat) : Boolean;
-VAR
-  SX, SY, SZ : TFloat;
-  SDist, T : TFloat;
+PROCEDURE LightAt(PX, PY, PZ : TFloat;
+                  VAR LX, LY, LZ, Dist : TFloat);
 BEGIN
-  SX := LIGHT_X - PX;
-  SY := LIGHT_Y - PY;
-  SZ := LIGHT_Z - PZ;
-  SDist := Sqrt(SX * SX + SY * SY + SZ * SZ);
-  if SDist < 0.001 then
+  LX := LIGHT_X - PX;
+  LY := LIGHT_Y - PY;
+  LZ := LIGHT_Z - PZ;
+  Dist := Sqrt(LX * LX + LY * LY + LZ * LZ);
+  if Dist > 0.001 then
   begin
-    InShadow := False;
-    Exit;
+    LX := LX / Dist;  LY := LY / Dist;  LZ := LZ / Dist;
   end;
-  SX := SX / SDist;  SY := SY / SDist;  SZ := SZ / SDist;
+END;
 
+{---------------------------------------------------------------
+  InShadow - test if a point is shadowed by any sphere.
+  LX/LY/LZ = normalised direction from the point to the light
+  (from LightAt), Dist = distance to the light (ray length cap).
+  FSBP banking keeps ball 0/1 data in their register banks.
+---------------------------------------------------------------}
+{---------------------------------------------------------------
+  InShadow - test if point (PX,PY,PZ) is shadowed by any sphere.
+  LX/LY/LZ = normalised direction from the point to the light
+  (from LightAt), Dist = distance to the light (ray length cap).
+  FSBP banking keeps ball 0/1 data in their register banks.
+---------------------------------------------------------------}
+FUNCTION InShadow(PX, PY, PZ, LX, LY, LZ, Dist : TFloat) : Boolean;
+VAR
+  T : TFloat;
+BEGIN
   { Ball 0: bank 1 }
 {$IFDEF IIT_3C87}
   ASM DB $DB,$E1 END;
 {$ENDIF}
-  T := RaySphere(PX, PY, PZ, SX, SY, SZ,
+  T := RaySphere(PX, PY, PZ, LX, LY, LZ,
                  BallCx[0], BallCy[0], BallCz[0], BallR[0]);
 {$IFDEF IIT_3C87}
   ASM DB $DB,$E0 END;
 {$ENDIF}
-  if (T > 0.001) and (T < SDist) then
+  if (T > 0.001) and (T < Dist) then
   begin
     InShadow := True;
     Exit;
@@ -229,21 +246,21 @@ BEGIN
 {$IFDEF IIT_3C87}
   ASM DB $DB,$E2 END;
 {$ENDIF}
-  T := RaySphere(PX, PY, PZ, SX, SY, SZ,
+  T := RaySphere(PX, PY, PZ, LX, LY, LZ,
                  BallCx[1], BallCy[1], BallCz[1], BallR[1]);
 {$IFDEF IIT_3C87}
   ASM DB $DB,$E0 END;
 {$ENDIF}
-  if (T > 0.001) and (T < SDist) then
+  if (T > 0.001) and (T < Dist) then
   begin
     InShadow := True;
     Exit;
   end;
 
   { Ball 2: bank 0 }
-  T := RaySphere(PX, PY, PZ, SX, SY, SZ,
+  T := RaySphere(PX, PY, PZ, LX, LY, LZ,
                  BallCx[2], BallCy[2], BallCz[2], BallR[2]);
-  InShadow := (T > 0.001) and (T < SDist);
+  InShadow := (T > 0.001) and (T < Dist);
 END;
 
 {---------------------------------------------------------------
@@ -272,6 +289,7 @@ VAR
   FX, FZ  : TFloat;       { floor intersection point }
   Check   : Integer;
   Diffuse : TFloat;
+  LX, LY, LZ, LDist : TFloat;  { light vector from hit point }
   PosRow : TPosRow;
   B      : Integer;
 BEGIN
@@ -346,7 +364,9 @@ BEGIN
         NX := (HitX - BallCx[Hit]) / BallR[Hit];
         NY := (HitY - BallCy[Hit]) / BallR[Hit];
         NZ := (HitZ - BallCz[Hit]) / BallR[Hit];
-        Diffuse := VecDot(NX, NY, NZ, LightNX, LightNY, LightNZ);
+        { Point light: L from THIS hit point toward the light }
+        LightAt(HitX, HitY, HitZ, LX, LY, LZ, LDist);
+        Diffuse := VecDot(NX, NY, NZ, LX, LY, LZ);
         if Diffuse < 0.0 then Diffuse := 0.0;
         Intensity := AMBIENT + (1.0 - AMBIENT) * Diffuse;
         PosRow[PX] := BallPBase[Hit] + Intensity * BALL_PRANGE;
@@ -360,10 +380,17 @@ BEGIN
           FX := CamOX + RX * T;
           FZ := CamOZ + RZ * T;
           Check := (Trunc(FX * 0.5) + Trunc(FZ * 0.5)) and 1;
-          Diffuse := LightNY;
+          { Same point-light vector as the balls use -- the floor
+            brightness (N.L = LY, floor normal is (0,1,0)) and the
+            shadow test share it, so light pool + shadows + ball
+            highlights all agree on one light position. }
+          LightAt(FX, FLOOR_Y, FZ, LX, LY, LZ, LDist);
+          Diffuse := LY;
           if Diffuse < 0.0 then Diffuse := 0.0;
-          if InShadow(FX, FLOOR_Y, FZ) then
-            Intensity := AMBIENT * 0.35
+          if InShadow(FX, FLOOR_Y, FZ, LX, LY, LZ, LDist) then
+            { Whitted-style: shadow kills the diffuse term, ambient
+              survives -- no magic multiplier }
+            Intensity := AMBIENT
           else
             Intensity := AMBIENT + (1.0 - AMBIENT) * Diffuse;
           if Check = 0 then
@@ -546,11 +573,9 @@ BEGIN
   BallCx[2] :=  4.5; BallCy[2] := 1.5;  BallCz[2] := 5.0;  BallR[2] := 1.5;
   BallPBase[2] := 140.0;
 
-  { Normalise light direction }
-  LightNX := LIGHT_X;
-  LightNY := LIGHT_Y;
-  LightNZ := LIGHT_Z;
-  VecNorm(LightNX, LightNY, LightNZ);
+  { Light is a point light at LIGHT_X/Y/Z (see LightAt); no
+    precomputed direction needed -- every hit derives its own
+    light vector so shading and shadows stay consistent. }
 
   RenderScene;
 
