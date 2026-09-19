@@ -1,3 +1,3 @@
-echo TPC stage-6 build: FRACTAL v2 + RAYDEMO
-tpc FRACTAL.PAS
-tpc RAYDEMO.PAS
+GO.BAT - TPC 6.0 quick build of the stage-6 targets
+tpc FRACTAL.PAS > FRACTAL.LOG
+tpc RAYDEMO.PAS > RAYDEMO.LOG

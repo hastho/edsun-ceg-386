@@ -53,9 +53,10 @@ USES
   ptccrt,
   ptcgraph;
   {$ELSE}
+  { TPC 5.5/6.0: no Graph unit needed -- the hardware path is
+    Mem/Intr-only }
   Crt,
-  Dos,
-  Graph;
+  Dos;
   {$ENDIF}
 
 {$I CEGMODE.INC}
@@ -415,11 +416,76 @@ END;
 { ===============================================================
   Status bar
   =============================================================== }
+
+{$IFDEF HARDWARE}
+{---------------------------------------------------------------
+  VRamText - blit string to mode 13h using BIOS 8x8 ROM font.
+  8bpp linear VRAM: one Mem write per lit pixel.
+  Dark pixels are skipped (background already cleared to 0).
+---------------------------------------------------------------}
+PROCEDURE VRamText(S : STRING; X, Y : Integer; Col : Byte;
+                   FontSeg, FontOfs : Word);
+VAR
+  CI   : Integer;
+  Row  : Integer;
+  Bits : Byte;
+  Bit  : Integer;
+  VX, VY, GOfs : Word;
+BEGIN
+  for CI := 1 to Length(S) do
+  begin
+    GOfs := FontOfs + Ord(S[CI]) * 8;
+    for Row := 0 to 7 do
+    begin
+      Bits := Mem[FontSeg : GOfs + Row];
+      VY   := Y + Row;
+      if VY < CEG_SCR_H then
+      begin
+        VX := X + (CI - 1) * 8;
+        for Bit := 7 downto 0 do
+        begin
+          if (VX < CEG_SCR_W) and ((Bits AND (1 SHL Bit)) <> 0) then
+            Mem[$A000 : Word(VY * CEG_SCR_W + VX)] := Col;
+          Inc(VX);
+        end;
+      end;
+    end;
+  end;
+END;
+{$ENDIF}
+
 PROCEDURE DrawStatusBar;
 CONST
   SY  = CEG_DRAW_H;
   R1Y = CEG_DRAW_H + 1;
   R2Y = CEG_DRAW_H + 9;
+{$IFDEF HARDWARE}
+VAR
+  Reg     : Registers;
+  FontSeg : Word;
+  FontOfs : Word;
+  Ofs     : Word;
+  Line1   : STRING;
+BEGIN
+  { Fast clear of status bar rows: 16 rows * 320 bytes = 5120 bytes }
+  for Ofs := Word(CEG_SCR_W) * Word(CEG_DRAW_H) to
+             Word(CEG_SCR_W) * Word(CEG_SCR_H) - 1 do
+    Mem[$A000 : Ofs] := 0;
+
+  { Separator line in colour 8 }
+  for Ofs := 0 to CEG_SCR_W - 1 do
+    Mem[$A000 : Word(SY * CEG_SCR_W + Ofs)] := 8;
+
+  { Get BIOS 8x8 font pointer }
+  Reg.AX := $1130;  Reg.BX := $0300;
+  Intr($10, Reg);
+  FontSeg := Reg.ES;
+  FontOfs := Reg.BP;
+
+  Line1 := 'RAYDEMO 3 billiard balls  CEG Mode D  320x200';
+  VRamText(Line1, 0, R1Y, 15, FontSeg, FontOfs);
+  VRamText('R=redraw  ESC=quit', 0, R2Y, 7, FontSeg, FontOfs);
+{$ELSE}
 BEGIN
   SetFillStyle(SolidFill, CEG_COL_UI_BG);
   Bar(0, SY, CEG_SCR_W - 1, CEG_SCR_H - 1);
@@ -431,15 +497,26 @@ BEGIN
   OutTextXY(0, R1Y, 'RAYDEMO 3 billiard balls  CEG Mode D  320x200');
   SetColor(CEG_COL_UI_LGRAY);
   OutTextXY(0, R2Y, 'R=redraw  ESC=quit');
+{$ENDIF}
 END;
 
 { ===============================================================
   Scene dispatch
   =============================================================== }
 PROCEDURE RenderScene;
+{$IFDEF HARDWARE}
+VAR
+  Ofs : Word;
+{$ENDIF}
 BEGIN
+{$IFDEF HARDWARE}
+  { Fast clear: mode 13h is linear 8bpp, 184 rows * 320 bytes }
+  for Ofs := 0 to Word(CEG_SCR_W) * Word(CEG_DRAW_H) - 1 do
+    Mem[$A000 : Ofs] := 0;
+{$ELSE}
   SetFillStyle(SolidFill, 0);
   Bar(0, 0, CEG_SCR_W - 1, CEG_DRAW_H - 1);
+{$ENDIF}
   RenderBilliards;
   DrawStatusBar;
 END;

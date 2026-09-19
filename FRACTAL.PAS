@@ -70,9 +70,10 @@ USES
   ptcgraph,
   SysUtils;
   {$ELSE}
+  { TPC 5.5/6.0: no Graph unit needed -- the hardware path is
+    Mem/Intr-only }
   Crt,
-  Dos,
-  Graph;
+  Dos;
   {$ENDIF}
 
 {$I CEGMODE.INC}
@@ -772,6 +773,11 @@ END;
 { ===============================================================
   Main program
   =============================================================== }
+VAR
+  S1  : STRING;   { TP 6.0: qualifier on function result (ParamStr(1)[1])
+                    is illegal -- Error 121 -- so copy the result into a
+                    variable first }
+  Opt : Char;
 BEGIN
 {$IFDEF HARDWARE}
   SetVideoMode($13);   { mode 13h: 320x200 8bpp 256-colour }
@@ -808,10 +814,14 @@ BEGIN
 
   { Unattended oracle validation: FRACTAL A | I }
   if ParamCount >= 1 then
-    case UpCase(ParamStr(1)[1]) of
+  begin
+    S1  := ParamStr(1);
+    Opt := UpCase(S1[1]);
+    case Opt of
       'A': RunAudit;
       'I': ShowRampInfo;
     end;
+  end;
 
   Ch := #0;
   repeat
