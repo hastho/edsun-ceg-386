@@ -215,7 +215,7 @@ fpc -O2 -Sg CEGDEMO.PAS
 
 ```sh
 ./CEGDEMO     # start here: 800x600 info hub + launcher (1/2/3=demos, Q=quit)
-./ACADCEG     # AutoCAD R10 CAD demo (A=toggle CEG, R=redraw, ESC=quit)
+./ACADCEG     # AutoCAD R10 CAD demo (A=CEG, +/- zoom, [ ] twist, B=bench, ESC=quit)
 ./MYSTIFY     # bouncing-line screensaver (A=toggle CEG, ESC=quit)
 ./FRACTAL     # Mandelbrot / raytracer image colour-transition demo
 ```
@@ -240,24 +240,32 @@ INQUIRY  LAYER:  MVIEW  PLOT  SETTINGS  SURFACES  UCS:  UTILITY  ASHADE  SAVE:`)
 submenu is listed (`LINE:  ARC:  CIRCLE:  POINT:  PLINE:` …).  An `EDSUN CEG ON/OFF`
 badge occupies the bottom of the column.
 
-### ACADCEG — drawing content
+### ACADCEG — drawing content and how it works (rewritten 2026-12)
 
-A **shaft support bracket** in front/section view — the drawing type most representative
-of real AutoCAD mechanical work and the one that maximises diagonal line density for the
-CEG comparison.  This directly mirrors the kind of drawing the Panacea AutoCAD DLD
-would have been running against on an Icon PhotoBoard or Northgate SlimLine in 1991.
+A **shaft support bracket** in section view: chamfered outline, Ø110 bore, 4×M8 holes
+on a dashed bolt circle, CENTER-linetype centrelines, ANSI31 hatching clipped
+to the material, dimensions with long shallow leaders, title block, dot grid
+and crosshair.  Keys: `A` CEG on/off, `+`/`-` zoom, arrows pan, `[`/`]` twist
+(DVIEW TWIST), `Home` reset, `B` benchmark, `R` regen.  Arguments
+`ACADCEG [C|A] [Znnn] [Tnn] [D]` (e.g. `ACADCEG C Z140 T12`).
 
-| Feature | Diagonal content |
-|---|---|
-| Chamfered outer corners (×4) | 4 solid 45° diagonals |
-| 32-segment bore polygon (Ø116) | 32 short chord segments at varying angles |
-| 4×M8 bolt holes on 45° bolt circle | 4 diagonal centrelines + 4×8-segment hole polygons |
-| 45° section hatching (upper rail, lower rail, left & right wings) | ~100 parallel 45° lines |
-| Dimension arrow ticks and diagonal leader lines | 6+ angled annotation lines |
+The first version wrote blend pixels in line-drawing order, which can't work on
+the real chip: a Mode C code mixes the scanline's pair (A,B), and only solid
+pixels to its left set that pair (a solid after a code is even hidden).  The
+rewrite draws everything into a shadow buffer (colour + coverage per pixel,
+Wu lines with floating-point endpoints on the 387), then encodes each scanline
+left to right with a state machine that plans where the hidden pair-setting
+solids go, and writes the row to the four planes.  The Linux preview runs an
+exact model of the measured chip (`CEGMODEC.INC`).
 
-With CEG **off**: the staircase aliasing on every 45° line is visible, identical to
-standard VGA without the Edsun chip.  With CEG **on**: the ADV714x blend pipeline
-(emulated in software on Linux, hardware port writes on DOS) smooths each diagonal.
+What it shows, honestly:
+- at default zoom (axis-aligned, exact 45° hatch) CEG and aliased are nearly the
+  same; circles, leaders and any zoom/twist are where CEG smooths;
+- each anti-aliased crossing costs about two faint (6 % light) pixels to reset
+  the pair, and colour changes (cyan over green hatch) lose a pixel;
+- dense hatching (spacing under ~4 px) leaves no room to reset the pair;
+- the shadow buffer and encoder are a cost Edsun's "write-only" pitch left
+  out: key `B` times draw / encode / VRAM write against plain aliased drawing.
 
 ---
 

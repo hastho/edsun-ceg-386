@@ -1,3 +1,9 @@
-GO.BAT - TPC 6.0 quick build of the stage-6 targets
-tpc FRACTAL.PAS > FRACTAL.LOG
-tpc RAYDEMO.PAS > RAYDEMO.LOG
+@echo off
+rem GO.BAT - TPC 6.0 quick build
+tpc FRACTAL.PAS > FRACTAL.LOG
+tpc RAYDEMO.PAS > RAYDEMO.LOG
+tpc CEGTEXT.PAS > CEGTEXT.LOG
+tpc CEGTESTC.PAS > CEGTESTC.LOG
+tpc CEGTXTC.PAS > CEGTXTC.LOG
+tpc ACADCEG.PAS > ACADCEG.LOG
+echo Build done, see *.LOG

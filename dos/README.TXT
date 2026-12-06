@@ -23,4 +23,53 @@ ADV7146 hardware (or the FPC software emulation on Linux).
 DOSBox validation is therefore limited to: TPC 6.0 compile,
 runtime smoke test (render + status bar + bench), and the
 VRAM read-back audit (Mem[$A000:Ofs] = encoder byte stream,
-valid regardless of CEG emulation).
+valid regardless of CEG emulation).
+
+CEGTEXT (outline text anti-aliasing, prototype for a FreeGEOS driver)
+---------------------------------------------------------------------
+Files: CEGTEXT.PAS, CEGFONT.INC (DejaVu Sans outlines), CEGMODE.INC
+Build: tpc CEGTEXT.PAS   (in GO.BAT; TPC 6.0 compile verified)
+Run  : CEGTEXT           keys 1/2/3 page, C/A/R mode, D dump, Esc
+       CEGTEXT 1 C D     render page 1 in CEG mode, dump, quit
+Modes: C = CEG blend codes, A = 1-bit aliased, R = 17-level palette
+       ramp (solids only, what a plain 256-colour card can do)
+WHAT TO LOOK FOR ON THE ADV7146:
+ - C should look like R (smooth edges) but uses only BG+FG entries
+ - page 1 last line: thin stems (illicit, 1l|) with no fully
+   covered pixel must still be grey, not missing
+ - a 1-px FG pixel at x=0 is expected (A latch)
+ - status bar shows render time in ms (BIOS ticks, 55 ms steps)
+Please send back photos of pages 1-3 in mode C and R, plus
+CEGTEXT.VRM from "CEGTEXT 1 C D".
+
+CAPTURE.BAT runs the seven CEGTEXT captures one after another
+(1C 1R 1A 2C 2R 3C 3R).  Before each run it names the file to save,
+waits for a key; press Esc in CEGTEXT to continue.
+
+CEGTESTC (Mode C / Advanced-4 measurement at 800x600, mode $58)
+---------------------------------------------------------------
+Build: in GO.BAT.  Run: CAPTSTC.BAT, save CEGTESTC_1/2/3.PNG and
+bring back CEGTESTC.VRM.  Page 1 = code table, page 2 = latch
+tests, page 3 = CEG OFF calibration bars.  The Linux preview is a
+guess (Mode D model) -- only the real screen answers the questions.
+A phone photo of pages 1 and 2 helps if the capture device does not
+handle 800x600.
+
+CEGTXTC (800x600 mono desktop, anti-aliased text, mode $58)
+-----------------------------------------------------------
+Files: CEGTXTC.PAS, CEGMODEC.INC, CEGOUTL.INC, CEGFONT.INC, CEGMODE.INC
+Build: in GO.BAT.  Run: CAPTXTC.BAT, save CEGTXTC_1C/1G/1A/2C/2G.PNG
+Modes: C = CEG Mode C encoder, G = CEG off + 16 greys, A = 1-bit.
+Look at: small text blackness in C vs G, title bar dither, icons,
+window frame (should be exact black/white in all modes).
+
+ACADCEG (AutoCAD R10 style, 640x480 mode 12h, rewritten)
+--------------------------------------------------------
+Files: ACADCEG.PAS, CEGMODE.INC, CEGMODEC.INC, CEGF8.INC  (no BGI needed)
+Needs about 310 KB free conventional memory (shadow buffer).
+Build: in GO.BAT.  Run: CAPACAD.BAT, save the PNG names it prints.
+Args: B = run benchmark, write ACADCEG.BEN, quit.
+Keys: A = CEG on/off, L = light-linear/thin, + - zoom, arrows pan, [ ] twist, Home reset,
+      B = benchmark (draw / encode / VRAM write, aliased vs CEG vs
+      direct BGI-style pixel writes), R = regen, Esc = quit.
+Please also note the REGEN time on the command line.

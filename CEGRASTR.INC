@@ -35,11 +35,13 @@ CONST
   {$ENDIF}
 
   { Adjacent-pair encoder parameters.
-    MIN_BLEND_RUN: minimum run length for blending (2 setup pixels
-      needed before any blend codes).
+    MIN_BLEND_RUN: minimum run length for blending.  The v2 EDP
+      encoder needs 5 EDP pixels + 1 B-solid (+ 1 anchor on the
+      first run) before any blend codes.  Runs shorter than this
+      are written as exact solids (detail preserved, no blending).
     LAST_RAMP_INTERN: highest "low" for a pair.  Entry 191 ($BF)
       is the EDP escape code; pair (190, 191) is illegal. }
-  CEG_MIN_BLEND_RUN = 3;
+  CEG_MIN_BLEND_RUN = 7;
   CEG_LAST_RAMP_INTERN = 173;   { RAMP_N - 2 = 175 - 2 }
 
   { Palette layout: 0-15 standard VGA, 16-190 dense ramp (175 entries) }
@@ -142,22 +144,25 @@ BEGIN
 END;
 
 { ---------------------------------------------------------------
-  EncodeRow - adjacent-pair CEG Mode D row encoder.
+  EncodeRow - v2 EDP-based CEG Mode D row encoder.
 
-  Takes an array of fractional palette positions (0.0 .. 174.0, or
-  < 0 for background black) and encodes it as CEG Mode D blend
-  codes.  Groups consecutive pixels with the same floor(P) into
-  runs; runs >= CEG_MIN_BLEND_RUN get blend codes (2 setup +
-  per-pixel CegBlendPixel with ratio = frac(P)), shorter runs get
-  exact solids.
+  Takes an array of fractional palette positions (0.0 .. N-1, or
+  < 0 for background black) and encodes it using mid-scanline EDP
+  palette reloads.  Entry 16 is the fixed anchor (Color A); per run
+  it is EDP-reloaded to the run's lower colour, then one B-solid
+  (16+Lo+1) latches Color B, and blends mix (reloaded-A, B) at
+  the desired fractional position.  This reproduces the adjacent-
+  pair blend exactly, matching the chip's empirically-validated
+  model (A = scanline's first solid, B = latest new-colour solid;
+  blends read the CLUT live).
 
-  175 entries * 32 blend steps = 5600 effective shades.  Each
-  pixel shows its exact mu/scene-derived colour at 1/32-step
-  resolution, without run-length averaging or banding.
+  Per-row layout:
+    first run : [EDP 5px][anchor 16][B-solid 16+Lo+1][blends +7]
+    later runs: [EDP 5px][B-solid 16+Lo+1][blends +6]
+    short runs: exact solids (no blending)
 
-  This is the photo-viewer groundwork: any source that produces
-  fractional palette positions (fractal, ray-traced scene, photo)
-  can be encoded with this procedure.
+  Requires CegActive = CEG_D + EDP_ON (Mode 15).  The caller must
+  set this before calling EncodeRow.
   --------------------------------------------------------------- }
 PROCEDURE CegEncodeRow(PY : Integer; VAR Pos : TPosRow);
 VAR
@@ -167,6 +172,7 @@ VAR
   RunStart, RunEnd, RunLen : Integer;
   Lo      : Integer;
   PairLo, PairHi : Byte;
+  FirstRun : Boolean;
 BEGIN
   for PX := 0 to CEG_SCR_W - 1 do
   begin
@@ -183,36 +189,63 @@ BEGIN
     end;
   end;
 
+  FirstRun := True;
   PX := 0;
   while PX < CEG_SCR_W do
   begin
     { TP 5.5/6.0-safe: if/else instead of Continue (TP 7.0+ only) }
     if LowIdx[PX] < 0 then
-      CegSetPixel(PX, PY, 0)
-    else
     begin
-    RunStart := PX;
-    Lo := LowIdx[PX];
-    while (PX + 1 < CEG_SCR_W) and (LowIdx[PX + 1] = Lo) do
+      CegSetPixel(PX, PY, 0);
       Inc(PX);
-    RunEnd := PX;
-    RunLen := RunEnd - RunStart + 1;
-
-    if (RunLen >= CEG_MIN_BLEND_RUN) and (Lo < CEG_LAST_RAMP_INTERN) then
-    begin
-      PairLo := CEG_FIRST_RAMP + Lo;
-      PairHi := PairLo + 1;
-      CegSetPixel(RunStart, PY, PairLo);
-      if RunLen >= 2 then
-        CegSetPixel(RunStart + 1, PY, PairHi);
-      CegOldColor := PairLo;
-      CegNewColor := PairHi;
-      for X := RunStart + 2 to RunEnd do
-        CegBlendPixel(X, PY, Fracs[X]);
     end
     else
-      for X := RunStart to RunEnd do
-        CegSetPixel(X, PY, CEG_FIRST_RAMP + LowIdx[X]);
+    begin
+      RunStart := PX;
+      Lo := LowIdx[PX];
+      while (PX + 1 < CEG_SCR_W) and (LowIdx[PX + 1] = Lo) do
+        Inc(PX);
+      RunEnd := PX;
+      RunLen := RunEnd - RunStart + 1;
+
+      if (RunLen >= CEG_MIN_BLEND_RUN) and (Lo < CEG_LAST_RAMP_INTERN) then
+      begin
+        PairLo := CEG_FIRST_RAMP + Lo;
+        PairHi := PairLo + 1;
+
+        { EDP reload entry 16 (the anchor) to the run's lower colour.
+          5 pixels consumed: $BF, R6, G6, B6, 16. }
+        CegEdpReload(RunStart, PY, 16, PairLo);
+
+        if FirstRun then
+        begin
+          { Anchor solid: chip latches A = entry 16 (now reloaded) }
+          CegSetPixel(RunStart + 5, PY, 16);
+          { B-solid: chip latches B = entry PairHi }
+          CegSetPixel(RunStart + 6, PY, PairHi);
+          CegOldColor := 16;
+          CegNewColor := PairHi;
+          for X := RunStart + 7 to RunEnd do
+            CegBlendPixel(X, PY, Fracs[X]);
+          FirstRun := False;
+        end
+        else
+        begin
+          { A = entry 16 (already latched from scanline start, value
+            updated by the EDP reload above).  B-solid latches B. }
+          CegSetPixel(RunStart + 5, PY, PairHi);
+          CegOldColor := 16;
+          CegNewColor := PairHi;
+          for X := RunStart + 6 to RunEnd do
+            CegBlendPixel(X, PY, Fracs[X]);
+        end;
+      end
+      else
+      begin
+        { Short run: write exact solids }
+        for X := RunStart to RunEnd do
+          CegSetPixel(X, PY, CEG_FIRST_RAMP + LowIdx[X]);
+      end;
 
     end;
 

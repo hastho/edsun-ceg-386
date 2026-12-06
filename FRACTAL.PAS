@@ -98,21 +98,20 @@ CONST
   M_VESA_32BPP = $10F;
   {$ENDIF}
 
-  { CEG Mode D adjacent-pair encoder parameters.
-    MIN_BLEND_RUN:  minimum run length for blending.  Each blend
-      run needs 2 setup pixels (old solid + new suppressed) before
-      any blend codes.  Runs shorter than this are written as
-      exact solids (detail preserved).
+  { CEG Mode D v2 EDP encoder parameters.
+    MIN_BLEND_RUN:  minimum run length for blending.  The v2 EDP
+      encoder needs 5 EDP pixels + 1 B-solid (+ 1 anchor on the
+      first run) before any blend codes.  Runs shorter than this
+      are written as exact solids (detail preserved, no blending).
     LAST_RAMP_INTERN:  last ramp entry usable as "low" in a pair.
       Entry 191 ($BF) is the EDP escape code and must never be
       written as a palette colour; the pair (190, 191) is illegal.
-      So the highest legal pair is (189, 190). }
-  MIN_BLEND_RUN = 3;
-  { LAST_RAMP_INTERN: highest "low" for a pair.  Entry 191 ($BF) is
-    the EDP escape code; pair (190, 191) is illegal.  Highest legal
-    pair is (189, 190) -> low = 173.  Defined as literal because
-    RAMP_N is declared in a later CONST block. }
-  LAST_RAMP_INTERN = 173;   { RAMP_N - 2 = 175 - 2 }
+      With the 16-entry quantized ramp (RAMP_N=16), the highest
+      legal pair is (30, 31) -> low = 14. }
+  MIN_BLEND_RUN = 7;
+  { LAST_RAMP_INTERN: highest "low" for a pair.  With RAMP_N=16,
+    the highest pair is (30, 31) -> low = 14 = RAMP_N - 2. }
+  LAST_RAMP_INTERN = 14;
 
 { ---------------------------------------------------------------
   Colour ramp: 7 perceptual stops (dark blue -> deep blue ->
@@ -132,7 +131,7 @@ CONST
     ( 90, 170, 220,  60,  40,  30, 210 );
 
   FIRST_RAMP =  16;   { palette 0-15 = standard VGA colours (UI) }
-  RAMP_N     = 175;   { dense samples = indices 16-190 }
+  RAMP_N     =  16;   { quantized ramp = indices 16-31 (v2 EDP encoder) }
 
   { Status bar colours.  In 32bpp DirectColor (FPC preview),
     SetColor takes a packed 0xRRGGBB LongInt; in 8bpp indexed
@@ -264,10 +263,10 @@ END;
 
 {---------------------------------------------------------------
   MuToPos - map smooth iteration count mu to FRACTIONAL palette
-  position (0.0 .. RAMP_N-1).  Used by the adjacent-pair encoder:
+  position (0.0 .. RAMP_N-1).  Used by the v2 EDP encoder:
   each pixel's exact position is split into an integer part
   (low palette index) and a fractional part (CEG blend ratio),
-  giving 175 * 32 = 5600 effective shades.
+  giving 16 * 32 = 512 effective shades.
 
   mu < 0 = in-set: returns -1.0 (caller uses solid black).
 ---------------------------------------------------------------}
@@ -380,6 +379,7 @@ VAR
   X        : Integer;
   Lo       : Integer;
   PairLo, PairHi : Byte;
+  FirstRun : Boolean;
 BEGIN
   { ── Oracle instrumentation: reset per frame ── }
   StatNonBlend    := 0;
@@ -415,8 +415,14 @@ BEGIN
       end;
     end;
 
-    { ── Pass 2: group by LowIdx into runs, encode ──
+    { ── Pass 2: v2 EDP encoder ──
+      Entry 16 = fixed anchor (Color A).  Per run: EDP-reload entry
+      16 to the run's lower colour, write one B-solid (16+Lo+1),
+      then blends mix (reloaded-A, B) at frac.  First run adds an
+      anchor solid before the B-solid (7px overhead); later runs
+      are 6px overhead.  Short runs (<7px) fall back to solids.
       TP 5.5/6.0-safe: if/else instead of Continue (TP 7.0+ only) }
+    FirstRun := True;
     PX := 0;
     while PX < SCR_W do
     begin
@@ -429,60 +435,77 @@ BEGIN
       end
       else
       begin
-      RunStart := PX;
-      Lo := LowIdx[PX];
-      { Extend run while same low index and not in-set }
-      while (PX + 1 < SCR_W) and (not InSet[PX + 1]) and
-            (LowIdx[PX + 1] = Lo) do
+        RunStart := PX;
+        Lo := LowIdx[PX];
+        { Extend run while same low index and not in-set }
+        while (PX + 1 < SCR_W) and (not InSet[PX + 1]) and
+              (LowIdx[PX + 1] = Lo) do
+          Inc(PX);
+        RunEnd := PX;
+        RunLen := RunEnd - RunStart + 1;
+
+        if (RunLen >= MIN_BLEND_RUN) and (Lo < LAST_RAMP_INTERN) then
+        begin
+          { v2 EDP blend: reload entry 16 to PairLo's colour, then
+            B-solid latches PairHi, blends mix (16, PairHi) at frac. }
+          PairLo := FIRST_RAMP + Lo;
+          PairHi := PairLo + 1;
+          Inc(StatRuns);
+          if PairHi > StatMaxPairHi then StatMaxPairHi := PairHi;
+
+          { EDP reload entry 16 -> RGB(PairLo).  5 pixels consumed. }
+          CegEdpReload(RunStart, PY, 16, PairLo);
+          Inc(StatNonBlend, 5);  { EDP sequence pixels (not drawn) }
+
+          if FirstRun then
+          begin
+            { Anchor solid: chip latches A = entry 16 }
+            CegSetPixel(RunStart + 5, PY, 16);
+            Inc(StatNonBlend);
+            { B-solid: chip latches B = PairHi }
+            CegSetPixel(RunStart + 6, PY, PairHi);
+            Inc(StatNonBlend);
+            CegOldColor := 16;
+            CegNewColor := PairHi;
+            for X := RunStart + 7 to RunEnd do
+            begin
+              CegBlendPixel(X, PY, Fracs[X]);
+              Inc(StatBlendPixels);
+              ShadeUsed[Lo] := ShadeUsed[Lo] + [Byte(CegModeDCode(Fracs[X]) - 192)];
+            end;
+            FirstRun := False;
+          end
+          else
+          begin
+            { A = entry 16 (latched at scanline start, value updated
+              by the EDP reload above).  B-solid latches B. }
+            CegSetPixel(RunStart + 5, PY, PairHi);
+            Inc(StatNonBlend);
+            CegOldColor := 16;
+            CegNewColor := PairHi;
+            for X := RunStart + 6 to RunEnd do
+            begin
+              CegBlendPixel(X, PY, Fracs[X]);
+              Inc(StatBlendPixels);
+              ShadeUsed[Lo] := ShadeUsed[Lo] + [Byte(CegModeDCode(Fracs[X]) - 192)];
+            end;
+          end;
+        end
+        else
+        begin
+          { Run too short, or Lo at the top of the ramp (no pair
+            possible): exact solids. }
+          for X := RunStart to RunEnd do
+          begin
+            CegSetPixel(X, PY, FIRST_RAMP + LowIdx[X]);
+            Inc(StatNonBlend);
+            SolidEntries := SolidEntries + [Byte(FIRST_RAMP + LowIdx[X])];
+            if FIRST_RAMP + LowIdx[X] > StatMaxSolid then
+              StatMaxSolid := FIRST_RAMP + LowIdx[X];
+          end;
+        end;
+
         Inc(PX);
-      RunEnd := PX;
-      RunLen := RunEnd - RunStart + 1;
-
-      if (RunLen >= MIN_BLEND_RUN) and (Lo < LAST_RAMP_INTERN) then
-      begin
-        { Adjacent-pair blend: (FIRST_RAMP + Lo, FIRST_RAMP + Lo + 1)
-          Each pixel shows its exact fractional position. }
-        PairLo := FIRST_RAMP + Lo;
-        PairHi := PairLo + 1;
-        Inc(StatRuns);
-        if PairHi > StatMaxPairHi then StatMaxPairHi := PairHi;
-
-        { Setup: solid old at RunStart, solid new (suppressed) at
-          RunStart+1.  The first 2 pixels show PairLo; blends start
-          at RunStart+2. }
-        CegSetPixel(RunStart, PY, PairLo);
-        Inc(StatNonBlend);
-        if RunLen >= 2 then
-        begin
-          CegSetPixel(RunStart + 1, PY, PairHi);
-          Inc(StatNonBlend);
-        end;
-        CegOldColor := PairLo;
-        CegNewColor := PairHi;
-
-        { Per-pixel blends with exact fractional ratio }
-        for X := RunStart + 2 to RunEnd do
-        begin
-          CegBlendPixel(X, PY, Fracs[X]);
-          Inc(StatBlendPixels);
-          ShadeUsed[Lo] := ShadeUsed[Lo] + [Byte(Round(Fracs[X] * 31.0))];
-        end;
-      end
-      else
-      begin
-        { Run too short, or Lo at the top of the ramp (no pair
-          possible): exact solids. }
-        for X := RunStart to RunEnd do
-        begin
-          CegSetPixel(X, PY, FIRST_RAMP + LowIdx[X]);
-          Inc(StatNonBlend);
-          SolidEntries := SolidEntries + [Byte(FIRST_RAMP + LowIdx[X])];
-          if FIRST_RAMP + LowIdx[X] > StatMaxSolid then
-            StatMaxSolid := FIRST_RAMP + LowIdx[X];
-        end;
-      end;
-
-      Inc(PX);
       end;   { else: run-encode branch }
     end;
   end;
@@ -743,12 +766,16 @@ END;
   =============================================================== }
 
 {---------------------------------------------------------------
-  LoadCegPalette - write the dense ramp into indices 16-190.
+  LoadCegPalette - write the quantized ramp into indices 16-31.
 
   Palette 0-15 (standard VGA colours) is left untouched for the
   UI.  Any write to palette register 191 ($BF) disables CEG --
   INT 10h AX=1010 writes only the requested index so 191 is
   never touched here.
+
+  The 7-stop ramp is sampled at 16 positions (RAMP_N=16) for the
+  v2 EDP encoder: each run is ~20px (320/16), well above the 7px
+  blend minimum, so blending fires in smooth areas.
 
   Uses CegSetPalette: on hardware this calls BIOS INT 10h
   AX=1010 (6-bit DAC); on FPC (32bpp DirectColor) it updates
@@ -801,7 +828,7 @@ BEGIN
 {$ENDIF}
 
   LoadCegPalette;
-  SetCegMode(CEG_D + REP_ON);   { activate CEG Mode D + pixel replication }
+  SetCegMode(CEG_D + EDP_ON);   { Mode 15: Advanced-8 + DPL (EDP) }
 
   MX      := -0.75;
   MY      :=  0.0;

@@ -627,7 +627,7 @@ BEGIN
 {$ENDIF}
 
   LoadScenePalette;
-  SetCegMode(CEG_D + REP_ON);
+  SetCegMode(CEG_D + EDP_ON);   { Mode 15: Advanced-8 + DPL (EDP) }
 
   { Camera matrix: looking straight at +Z, up = +Y, right = +X.
     Camera at y=3.5, z=-9.0 -- higher and further back so the
