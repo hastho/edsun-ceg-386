@@ -1,0 +1,27 @@
+# Hardware captures
+
+Screens of the real Edsun ADV7146 in the UHER 386DX-25, grabbed with a
+capture card (720x400 for 320x200 modes, 800x600 / 640x480 otherwise).
+Read them as voltage-linear; the early sessions (CEGTEXT_1/2/3/A/C/R,
+cegtest_p*, fractal, raydemo, paltest, dflt_palette) had the capture gain
+too high, so light levels clip.  With CEG Mode C on, the picture sits
+about 4 px further right (a DAC pipeline delay).
+
+Names follow the command that produced them, e.g. `CEGTEXT_2C.png` is
+`CEGTEXT 2 C`, `ACADCEG_CT.png` is `ACADCEG C Z140 T12`.
+
+| Files | Program | Shows |
+|---|---|---|
+| `CEGTEXT_*` | CEGTEXT (Mode D, 320x200) | AA text: C = CEG, R = palette ramp, A = aliased |
+| `CEGTESTC_*` | CEGTESTC (Mode C, 800x600) | blend table, pair rules, calibration (`_3B` after the off-switch fix) |
+| `CEGTXTC_*` | CEGTXTC (800x600 mono) | C = CEG, G = 16 greys, A = 1-bit |
+| `ACADCEG_*` | ACADCEG (Mode C, 640x480) | A = aliased, C = CEG; T = Z140 T12, 2 = Z200 T33; L = thin codes; B = benchmark rounds 1-3 (`ACADGEG_C.png`: early CEG capture, name as saved) |
+| `cegtest_p*`, `dflt_palette`, `paltest`, `fractal`, `raydemo` | earlier demos (Sep 2026) | |
+| `photos/IMG_5430/5431.JPEG` | CEGTEXT pages 3 and 2 | phone photos of the CRT |
+| `preview/cegtext.png` | CEGTEXT | Linux preview, not hardware |
+
+`vram/` holds VRAM read-backs written by the programs' `D` option on the
+386, used for byte-for-byte checks against the preview:
+`CEGTEXT_1C_HW_v1` (`CEGTEXT 1 C D`), `CEGTESTC_HW` (`CEGTESTC 1 D`),
+`ACADCEG_HW_round1` (`ACADCEG C Z140 T12 D`, light-linear) and
+`ACADCEG_HW_round3` (same view, thin codes).
