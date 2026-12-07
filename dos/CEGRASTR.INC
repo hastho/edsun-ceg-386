@@ -1,23 +1,42 @@
 {===================================================================
-  CEGRASTR.INC -- CEG Mode D Adjacent-Pair Rasterizer Include
+  CEGRASTR.INC -- CEG Mode D row encoder, v3 (measured model)
 
-  Shared code for FRACTAL.PAS, RAYDEMO.PAS, and future photo
-  converter/viewer demos.  Provides:
-    - Screen constants (320x200, 184 draw rows + 16 status)
-    - Palette ramp (7-stop, 175 dense samples at indices 16-190)
-    - Adjacent-pair CEG Mode D row encoder (EncodeRow)
-    - Palette loader (LoadRampPalette via CegSetPalette)
-    - Status bar colour constants (32bpp + 8bpp paths)
+  Shared by FRACTAL.PAS and RAYDEMO.PAS.  Include after CEGMODE.INC.
 
-  The adjacent-pair encoder is the key innovation: each pixel shows
-  its exact colour at 1/32-step resolution within the 5600-shade
-  space (175 palette entries * 32 blend steps).  Suitable for any
-  source that produces fractional palette positions -- fractals,
-  ray-traced scenes, photos.
+  Input per scanline: an array of fractional positions along a dense
+  175-entry palette ramp (entries 16..190), or < 0 for black.  The
+  ramp is piecewise linear between "stops" (entries the caller marks
+  with CegSetStop); between two neighbouring stops every entry lies
+  on one straight line in RGB.
 
-  Include with the I-compiler-directive on CEGRASTR.INC
-  after CEGMODE.INC is included (for CegSetPixel, CegBlendPixel,
-  CegSetPalette, SetCegMode, etc.)
+  Chip rules this encoder relies on (CEGTESTD, ADV7146, 2026-12-07,
+  see the CEGMODE.INC header):
+    - per scanline the blend pair (A, B) starts as (0, 0);
+      a solid after a solid sets A := left neighbour, B := itself;
+      a solid after a code sets only B; codes change nothing
+    - code C shows (B*(224-C) + A*(C-192) + 16) / 32, voltage-linear
+    - a solid whose right neighbour is a code shows the previous
+      pixel's output; any other solid shows itself
+    - with CEG on, $3C8/$3C9 palette writes take 8-bit values
+
+  Encoding: the row is cut into runs whose positions all lie between
+  two entries P and Q of the same linear segment, at most
+  CegMaxSpan entries apart.  A run is written as
+      [P] [Q] code code code ...
+  P shows itself, Q is hidden (shows P), the codes blend P..Q in 32
+  steps.  P is the end nearer to the run's first pixels, so the two
+  set-up pixels are close to correct.  Runs shorter than 3 pixels,
+  or with all positions on whole entries, are written as solids.
+  No dynamic palette load (DPL) is needed any more: the earlier
+  encoder reloaded one entry per run (5 + 1..2 wrong pixels per
+  run, and with 6-bit data that the chip reads as 8-bit).
+
+  Palette: CegSetPal8 writes 8-bit values and must be called AFTER
+  SetCegMode, so the ramp gets full 8-bit precision.
+
+  FPC preview: CegPutRow simulates the rules above exactly, so the
+  preview shows what the chip should show.  The preview also sums
+  the error against the ideal colour (CegErrReport).
 ===================================================================}
 
 { ---------------------------------------------------------------
@@ -29,35 +48,18 @@ CONST
   CEG_STAT_H =  16;
   CEG_DRAW_H = CEG_SCR_H - CEG_STAT_H;   { 184 renderable rows }
 
-  { FPC preview: VESA 320x200x32bpp (DirectColor, $10F) }
   {$IFDEF FRONTLINUX}
-  CEG_M_VESA_32BPP = $10F;
+  CEG_M_VESA_32BPP = $10F;               { VESA 320x200 32bpp }
   {$ENDIF}
 
-  { Adjacent-pair encoder parameters.
-    MIN_BLEND_RUN: minimum run length for blending.  The v2 EDP
-      encoder needs 5 EDP pixels + 1 B-solid (+ 1 anchor on the
-      first run) before any blend codes.  Runs shorter than this
-      are written as exact solids (detail preserved, no blending).
-    LAST_RAMP_INTERN: highest "low" for a pair.  Entry 191 ($BF)
-      is the EDP escape code; pair (190, 191) is illegal. }
-  CEG_MIN_BLEND_RUN = 7;
-  CEG_LAST_RAMP_INTERN = 173;   { RAMP_N - 2 = 175 - 2 }
-
-  { Palette layout: 0-15 standard VGA, 16-190 dense ramp (175 entries) }
+  { Palette layout: 0-15 standard VGA (UI), 16-190 dense ramp }
   CEG_FIRST_RAMP = 16;
   CEG_RAMP_N     = 175;
+  CEG_RAMP_LAST  = CEG_RAMP_N - 1;       { 174 }
 
-TYPE
-  TFloat  = Double;
-  TPosRow = ARRAY[0..CEG_SCR_W - 1] OF TFloat;
-
-{ ---------------------------------------------------------------
-  Colour ramp: 7 perceptual stops (dark blue -> deep blue ->
-  cyan -> green-yellow -> orange -> red -> warm white).
-  --------------------------------------------------------------- }
-CONST
+  { Default 7-stop ramp (FRACTAL): stops every 29 entries }
   CEG_N_STOPS = 7;
+  CEG_STOP_STEP = 29;
   CEG_STOPS_R : ARRAY[0..CEG_N_STOPS - 1] OF Byte =
     (  0,   0,   0, 140, 240, 230, 255 );
   CEG_STOPS_G : ARRAY[0..CEG_N_STOPS - 1] OF Byte =
@@ -65,9 +67,6 @@ CONST
   CEG_STOPS_B : ARRAY[0..CEG_N_STOPS - 1] OF Byte =
     ( 90, 170, 220,  60,  40,  30, 210 );
 
-  { Status bar colours.  In 32bpp DirectColor (FPC preview),
-    SetColor takes a packed 0xRRGGBB LongInt; in 8bpp indexed
-    (hardware mode 13h), SetColor takes a palette index. }
   {$IFDEF FRONTLINUX}
   CEG_COL_UI_BG    = $000000;
   CEG_COL_UI_SEP   = $545454;
@@ -80,175 +79,322 @@ CONST
   CEG_COL_UI_LGRAY = 7;
   {$ENDIF}
 
-{ ---------------------------------------------------------------
-  RampColor - sample the 7-stop ramp at fixed-point position
-  Pos (0..255).  Piecewise-linear between adjacent stops.
-  --------------------------------------------------------------- }
-PROCEDURE CegRampColor(Pos : Byte; VAR R, G, B : Byte);
+TYPE
+  TFloat  = Double;
+  TPosRow = ARRAY[0..CEG_SCR_W - 1] OF TFloat;
+  TCegRow = ARRAY[0..CEG_SCR_W - 1] OF Byte;
+
 VAR
-  Seg, SegEnd, SegStart : Integer;
-  Frac : Integer;
-  I0, I1 : Integer;
-  Found : Boolean;
-BEGIN
-  { TP 5.5/6.0-safe segment search: no Break (TP 7.0+ only) }
-  Found := False;
-  Seg := 0;
-  for I1 := 1 to CEG_N_STOPS - 1 do
-  begin
-    SegEnd := I1 * 255 div (CEG_N_STOPS - 1);
-    if (not Found) and (Pos <= SegEnd) then
-    begin
-      Seg := I1;
-      Found := True;
-    end;
-  end;
-  if Seg = 0 then
-  begin
-    R := CEG_STOPS_R[0];  G := CEG_STOPS_G[0];  B := CEG_STOPS_B[0];
-    Exit;
-  end;
-  I0       := Seg - 1;
-  SegStart := I0 * 255 div (CEG_N_STOPS - 1);
-  SegEnd   := Seg * 255 div (CEG_N_STOPS - 1);
-  if SegEnd = SegStart then
-    Frac := 0
-  else
-    Frac := (Pos - SegStart) * 256 div (SegEnd - SegStart);
-  if Frac > 256 then Frac := 256;
-  { LongInt intermediates: Byte*Byte*Frac can exceed the 16-bit
-    signed Integer range on TP }
-  R := Byte(CEG_STOPS_R[I0] + LongInt(CEG_STOPS_R[Seg] - CEG_STOPS_R[I0]) * Frac div 256);
-  G := Byte(CEG_STOPS_G[I0] + LongInt(CEG_STOPS_G[Seg] - CEG_STOPS_G[I0]) * Frac div 256);
-  B := Byte(CEG_STOPS_B[I0] + LongInt(CEG_STOPS_B[Seg] - CEG_STOPS_B[I0]) * Frac div 256);
-END;
+  CegMaxSpan  : Integer;                  { max P..Q distance, entries }
+  CegNextStop : ARRAY[0..CEG_RAMP_N - 1] OF Integer;
+  CegIsStop   : ARRAY[0..CEG_RAMP_N - 1] OF Boolean;
+  { 8-bit copy of the DAC (both builds; the preview reads it) }
+  CegR8, CegG8, CegB8 : ARRAY[0..255] OF Byte;
+  { per-frame statistics (FRACTAL's audit) }
+  CegStatRuns, CegStatBlend, CegStatSolid : LongInt;
+  { optional dump of the encoded rows (both builds write the same
+    bytes, so DOS and Linux output can be compared) }
+  CegDumpOn   : Boolean;
+  CegDumpF    : FILE;
+  {$IFDEF FRONTLINUX}
+  CegErrSum   : Double;                   { sum of |error|, 8-bit units }
+  CegErrN     : LongInt;                  { pixels compared }
+  CegErrBig   : LongInt;                  { pixels off by > 8 }
+  CegErrSol   : Double;                   { same sum for plain solids }
+  {$ENDIF}
 
 { ---------------------------------------------------------------
-  LoadRampPalette - write the dense ramp into indices 16-190.
-  Uses CegSetPalette: on hardware calls BIOS INT 10h AX=1010
-  (6-bit DAC); on FPC (32bpp DirectColor) updates the virtual
-  256-entry CLUT that the true-colour rasterizer reads.
+  Setup
   --------------------------------------------------------------- }
-PROCEDURE CegLoadRampPalette;
+PROCEDURE CegRastInit;
+VAR I : Integer;
+BEGIN
+  CegMaxSpan := 2;   { best in the FRACTAL/RAYDEMO previews }
+  for I := 0 to 255 do
+  begin
+    CegR8[I] := 0;  CegG8[I] := 0;  CegB8[I] := 0;
+  end;
+  for I := 0 to CEG_RAMP_N - 1 do CegIsStop[I] := False;
+  CegIsStop[0] := True;
+  CegIsStop[CEG_RAMP_LAST] := True;
+  CegStatRuns := 0;  CegStatBlend := 0;  CegStatSolid := 0;
+  CegDumpOn := False;
+  {$IFDEF FRONTLINUX}
+  CegErrSum := 0.0;  CegErrN := 0;  CegErrBig := 0;  CegErrSol := 0.0;
+  {$ENDIF}
+END;
+
+PROCEDURE CegSetStop(E : Integer);
+BEGIN
+  if (E >= 0) and (E < CEG_RAMP_N) then CegIsStop[E] := True;
+END;
+
+PROCEDURE CegBuildStops;
+{ CegNextStop[e] = first stop > e (the last entry maps to itself) }
 VAR
-  I    : Integer;
+  E, N : Integer;
+BEGIN
+  N := CEG_RAMP_LAST;
+  for E := CEG_RAMP_LAST downto 0 do
+  begin
+    CegNextStop[E] := N;
+    if CegIsStop[E] then N := E;
+  end;
+END;
+
+PROCEDURE CegSetPal8(I, R, G, B : Byte);
+{ 8-bit palette write.  HW: CEG must already be on (with CEG off the
+  DAC takes 6-bit values).  Never use 191 or 223: $3C8 := $DF is
+  part of the CEG disable sequence. }
+BEGIN
+  {$IFDEF HARDWARE}
+  Port[$03C8] := I;
+  Port[$03C9] := R;
+  Port[$03C9] := G;
+  Port[$03C9] := B;
+  {$ENDIF}
+  CegR8[I] := R;  CegG8[I] := G;  CegB8[I] := B;
+END;
+
+PROCEDURE CegStopColor(Pos : TFloat; VAR R, G, B : Byte);
+{ default 7-stop ramp, Pos in 0..174 }
+VAR
+  S : Integer;
+  F : TFloat;
+BEGIN
+  S := Trunc(Pos) DIV CEG_STOP_STEP;
+  if S > CEG_N_STOPS - 2 then S := CEG_N_STOPS - 2;
+  F := (Pos - S * CEG_STOP_STEP) / CEG_STOP_STEP;
+  R := Round(CEG_STOPS_R[S] + F * (CEG_STOPS_R[S + 1] - CEG_STOPS_R[S]));
+  G := Round(CEG_STOPS_G[S] + F * (CEG_STOPS_G[S + 1] - CEG_STOPS_G[S]));
+  B := Round(CEG_STOPS_B[S] + F * (CEG_STOPS_B[S + 1] - CEG_STOPS_B[S]));
+END;
+
+PROCEDURE CegLoadRampPalette;
+{ default 7-stop ramp into entries 16..190, stops every 29 entries.
+  Call after SetCegMode. }
+VAR
+  I : Integer;
   R, G, B : Byte;
-  Pos  : Integer;
 BEGIN
   for I := 0 to CEG_RAMP_N - 1 do
   begin
-    Pos := I * 255 div (CEG_RAMP_N - 1);
-    CegRampColor(Pos, R, G, B);
-    CegSetPalette(CEG_FIRST_RAMP + I, R, G, B);
+    CegStopColor(I, R, G, B);
+    CegSetPal8(CEG_FIRST_RAMP + I, R, G, B);
+    if I MOD CEG_STOP_STEP = 0 then CegSetStop(I);
   end;
+  CegBuildStops;
 END;
 
 { ---------------------------------------------------------------
-  EncodeRow - v2 EDP-based CEG Mode D row encoder.
-
-  Takes an array of fractional palette positions (0.0 .. N-1, or
-  < 0 for background black) and encodes it using mid-scanline EDP
-  palette reloads.  Entry 16 is the fixed anchor (Color A); per run
-  it is EDP-reloaded to the run's lower colour, then one B-solid
-  (16+Lo+1) latches Color B, and blends mix (reloaded-A, B) at
-  the desired fractional position.  This reproduces the adjacent-
-  pair blend exactly, matching the chip's empirically-validated
-  model (A = scanline's first solid, B = latest new-colour solid;
-  blends read the CLUT live).
-
-  Per-row layout:
-    first run : [EDP 5px][anchor 16][B-solid 16+Lo+1][blends +7]
-    later runs: [EDP 5px][B-solid 16+Lo+1][blends +6]
-    short runs: exact solids (no blending)
-
-  Requires CegActive = CEG_D + EDP_ON (Mode 15).  The caller must
-  set this before calling EncodeRow.
+  Row output.  HW: one Move into mode-13h VRAM.  FPC: exact
+  simulation of the measured Mode D rules.
   --------------------------------------------------------------- }
-PROCEDURE CegEncodeRow(PY : Integer; VAR Pos : TPosRow);
+{$IFDEF FRONTLINUX}
+PROCEDURE CegSimRow(VAR Row : TCegRow; VAR OR_, OG, OB : TCegRow);
 VAR
-  PX, X   : Integer;
-  LowIdx  : ARRAY[0..CEG_SCR_W - 1] OF Integer;
-  Fracs   : ARRAY[0..CEG_SCR_W - 1] OF TFloat;
-  RunStart, RunEnd, RunLen : Integer;
-  Lo      : Integer;
-  PairLo, PairHi : Byte;
-  FirstRun : Boolean;
+  X, V, A, B, PrevR, PrevG, PrevB : Integer;
+  PrevSolid : Boolean;
 BEGIN
-  for PX := 0 to CEG_SCR_W - 1 do
+  A := 0;  B := 0;  PrevSolid := False;
+  PrevR := 0;  PrevG := 0;  PrevB := 0;
+  for X := 0 to CEG_SCR_W - 1 do
   begin
-    if Pos[PX] < 0.0 then
+    V := Row[X];
+    if (V >= 192) and (V <= 223) then
     begin
-      LowIdx[PX] := -1;
-      Fracs[PX] := 0.0;
+      OR_[X] := (CegR8[B] * (224 - V) + CegR8[A] * (V - 192) + 16) DIV 32;
+      OG[X]  := (CegG8[B] * (224 - V) + CegG8[A] * (V - 192) + 16) DIV 32;
+      OB[X]  := (CegB8[B] * (224 - V) + CegB8[A] * (V - 192) + 16) DIV 32;
+      PrevSolid := False;
     end
     else
     begin
-      if Pos[PX] > CEG_LAST_RAMP_INTERN then Pos[PX] := CEG_LAST_RAMP_INTERN;
-      LowIdx[PX] := Trunc(Pos[PX]);
-      Fracs[PX] := Pos[PX] - LowIdx[PX];
-    end;
-  end;
-
-  FirstRun := True;
-  PX := 0;
-  while PX < CEG_SCR_W do
-  begin
-    { TP 5.5/6.0-safe: if/else instead of Continue (TP 7.0+ only) }
-    if LowIdx[PX] < 0 then
-    begin
-      CegSetPixel(PX, PY, 0);
-      Inc(PX);
-    end
-    else
-    begin
-      RunStart := PX;
-      Lo := LowIdx[PX];
-      while (PX + 1 < CEG_SCR_W) and (LowIdx[PX + 1] = Lo) do
-        Inc(PX);
-      RunEnd := PX;
-      RunLen := RunEnd - RunStart + 1;
-
-      if (RunLen >= CEG_MIN_BLEND_RUN) and (Lo < CEG_LAST_RAMP_INTERN) then
+      if PrevSolid then A := Row[X - 1];
+      B := V;
+      PrevSolid := True;
+      if (X < CEG_SCR_W - 1) and (Row[X + 1] >= 192) and
+         (Row[X + 1] <= 223) then
       begin
-        PairLo := CEG_FIRST_RAMP + Lo;
-        PairHi := PairLo + 1;
-
-        { EDP reload entry 16 (the anchor) to the run's lower colour.
-          5 pixels consumed: $BF, R6, G6, B6, 16. }
-        CegEdpReload(RunStart, PY, 16, PairLo);
-
-        if FirstRun then
-        begin
-          { Anchor solid: chip latches A = entry 16 (now reloaded) }
-          CegSetPixel(RunStart + 5, PY, 16);
-          { B-solid: chip latches B = entry PairHi }
-          CegSetPixel(RunStart + 6, PY, PairHi);
-          CegOldColor := 16;
-          CegNewColor := PairHi;
-          for X := RunStart + 7 to RunEnd do
-            CegBlendPixel(X, PY, Fracs[X]);
-          FirstRun := False;
-        end
-        else
-        begin
-          { A = entry 16 (already latched from scanline start, value
-            updated by the EDP reload above).  B-solid latches B. }
-          CegSetPixel(RunStart + 5, PY, PairHi);
-          CegOldColor := 16;
-          CegNewColor := PairHi;
-          for X := RunStart + 6 to RunEnd do
-            CegBlendPixel(X, PY, Fracs[X]);
-        end;
+        OR_[X] := PrevR;  OG[X] := PrevG;  OB[X] := PrevB;   { hidden }
       end
       else
       begin
-        { Short run: write exact solids }
-        for X := RunStart to RunEnd do
-          CegSetPixel(X, PY, CEG_FIRST_RAMP + LowIdx[X]);
+        OR_[X] := CegR8[V];  OG[X] := CegG8[V];  OB[X] := CegB8[V];
       end;
-
     end;
-
-    Inc(PX);
+    PrevR := OR_[X];  PrevG := OG[X];  PrevB := OB[X];
   end;
 END;
+{$ENDIF}
+
+PROCEDURE CegPutRow(Y : Integer; VAR Row : TCegRow);
+{$IFDEF FRONTLINUX}
+VAR
+  X : Integer;
+  OR_, OG, OB : TCegRow;
+{$ENDIF}
+BEGIN
+  if CegDumpOn then BlockWrite(CegDumpF, Row, CEG_SCR_W);
+  {$IFDEF HARDWARE}
+  Move(Row, Mem[$A000 : Word(Y) * CEG_SCR_W], CEG_SCR_W);
+  {$ELSE}
+  CegSimRow(Row, OR_, OG, OB);
+  for X := 0 to CEG_SCR_W - 1 do
+    PutPixel(X, Y, CegPackColor(OR_[X], OG[X], OB[X]));
+  {$ENDIF}
+END;
+
+{ ---------------------------------------------------------------
+  CegEncodeRow -- encode one scanline and write it.
+  Requires SetCegMode(CEG_D + EDP_ON) (Mode 15, as measured) or
+  CEG_D; byte 191 is never written.
+  --------------------------------------------------------------- }
+FUNCTION CegCeil(V : TFloat) : Integer;
+VAR T : Integer;
+BEGIN
+  T := Trunc(V);
+  if V > T then Inc(T);
+  CegCeil := T;
+END;
+
+PROCEDURE CegEncodeRow(PY : Integer; VAR Pos : TPosRow);
+VAR
+  Row : TCegRow;
+  X, S, E, Lo, Hi, NLo, NHi, P, Q, Code : Integer;
+  Mn, Mx, NMn, NMx, D0, Span, F : TFloat;
+  Ok : Boolean;
+  {$IFDEF FRONTLINUX}
+  OR_, OG, OB : TCegRow;
+  K, L0, NE : Integer;
+  Fr, IR, IG, IB, Er : TFloat;
+  {$ENDIF}
+BEGIN
+  for X := 0 to CEG_SCR_W - 1 do
+    if Pos[X] > CEG_RAMP_LAST then Pos[X] := CEG_RAMP_LAST;
+
+  X := 0;
+  while X < CEG_SCR_W do
+  begin
+    if Pos[X] < 0.0 then
+    begin
+      Row[X] := 0;
+      Inc(CegStatSolid);
+      Inc(X);
+    end
+    else
+    begin
+      { grow a run while all positions fit between two entries of
+        one linear segment, at most CegMaxSpan apart }
+      S := X;  E := X;
+      Mn := Pos[X];  Mx := Pos[X];
+      Lo := Trunc(Mn);  Hi := CegCeil(Mx);
+      Ok := True;
+      while Ok and (E + 1 < CEG_SCR_W) do
+      begin
+        if Pos[E + 1] < 0.0 then
+          Ok := False
+        else
+        begin
+          NMn := Mn;  NMx := Mx;
+          if Pos[E + 1] < NMn then NMn := Pos[E + 1];
+          if Pos[E + 1] > NMx then NMx := Pos[E + 1];
+          NLo := Trunc(NMn);  NHi := CegCeil(NMx);
+          if (NHi - NLo <= CegMaxSpan) and (NHi <= CegNextStop[NLo]) then
+          begin
+            Inc(E);
+            Mn := NMn;  Mx := NMx;  Lo := NLo;  Hi := NHi;
+          end
+          else
+            Ok := False;
+        end;
+      end;
+
+      if (E - S + 1 >= 3) and (Hi > Lo) then
+      begin
+        { blend run: [P][Q] codes }
+        D0 := (Pos[S] + Pos[S + 1]) * 0.5;
+        if D0 - Lo <= Hi - D0 then
+        begin
+          P := Lo;  Q := Hi;
+        end
+        else
+        begin
+          P := Hi;  Q := Lo;
+        end;
+        Row[S]     := CEG_FIRST_RAMP + P;
+        Row[S + 1] := CEG_FIRST_RAMP + Q;
+        Span := Hi - Lo;
+        for X := S + 2 to E do
+        begin
+          F := Abs(Pos[X] - P) / Span;           { share of Q (= B) }
+          Code := 224 - Round(F * 32.0);
+          if Code < 192 then Code := 192;
+          if Code > 223 then Code := 223;
+          Row[X] := Code;
+        end;
+        Inc(CegStatRuns);
+        Inc(CegStatSolid, 2);
+        Inc(CegStatBlend, E - S - 1);
+      end
+      else
+      begin
+        for X := S to E do
+          Row[X] := CEG_FIRST_RAMP + Round(Pos[X]);
+        Inc(CegStatSolid, E - S + 1);
+      end;
+      X := E + 1;
+    end;
+  end;
+
+  CegPutRow(PY, Row);
+
+  {$IFDEF FRONTLINUX}
+  { error against the ideal colour (linear interpolation of the
+    8-bit ramp at the exact position) }
+  CegSimRow(Row, OR_, OG, OB);
+  for K := 0 to CEG_SCR_W - 1 do
+    if Pos[K] >= 0.0 then
+    begin
+      L0 := Trunc(Pos[K]);
+      if L0 >= CEG_RAMP_LAST then L0 := CEG_RAMP_LAST - 1;
+      Fr := Pos[K] - L0;
+      IR := CegR8[CEG_FIRST_RAMP + L0] * (1 - Fr) + CegR8[CEG_FIRST_RAMP + L0 + 1] * Fr;
+      IG := CegG8[CEG_FIRST_RAMP + L0] * (1 - Fr) + CegG8[CEG_FIRST_RAMP + L0 + 1] * Fr;
+      IB := CegB8[CEG_FIRST_RAMP + L0] * (1 - Fr) + CegB8[CEG_FIRST_RAMP + L0 + 1] * Fr;
+      Er := (Abs(OR_[K] - IR) + Abs(OG[K] - IG) + Abs(OB[K] - IB)) / 3.0;
+      CegErrSum := CegErrSum + Er;
+      Inc(CegErrN);
+      if Er > 8.0 then Inc(CegErrBig);
+      { baseline: nearest ramp entry as a plain solid (no CEG) }
+      NE := CEG_FIRST_RAMP + Round(Pos[K]);
+      CegErrSol := CegErrSol + (Abs(CegR8[NE] - IR) + Abs(CegG8[NE] - IG) +
+                                Abs(CegB8[NE] - IB)) / 3.0;
+    end;
+  {$ENDIF}
+END;
+
+PROCEDURE CegDumpStart(Name : STRING);
+BEGIN
+  Assign(CegDumpF, Name);
+  Rewrite(CegDumpF, 1);
+  CegDumpOn := True;
+END;
+
+PROCEDURE CegDumpStop;
+BEGIN
+  if CegDumpOn then Close(CegDumpF);
+  CegDumpOn := False;
+END;
+
+{$IFDEF FRONTLINUX}
+PROCEDURE CegErrReport(Name : STRING);
+BEGIN
+  if CegErrN > 0 then
+    WriteLn(Name, ': mean error ', CegErrSum / CegErrN : 0 : 2,
+            ' (8-bit units), pixels off by more than 8: ', CegErrBig,
+            ' of ', CegErrN, ', runs ', CegStatRuns,
+            '; nearest-entry solids without CEG: ',
+            CegErrSol / CegErrN : 0 : 2);
+END;
+{$ENDIF}

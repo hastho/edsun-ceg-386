@@ -19,7 +19,9 @@ Names follow the command that produced them, e.g. `CEGTEXT_2C.png` is
 | `WIRE3D_v1_CEG.png` | WIRE3D with the old CEG line code | doubled steep lines, dotted shallow lines |
 | `WIRE3D_v2_SC/SA.png` | `WIRE3D S` / `WIRE3D A S` (still ball, asm drawing) | SC = new CEG lines (smooth, 2-3 px wide), SA = aliased |
 | `WIRE3D_v2_T.png` | `WIRE3D`, key T | in-demo timing line (aliased) |
-| `cegtest_p*`, `dflt_palette`, `paltest`, `fractal`, `raydemo` | earlier demos (Sep 2026) | |
+| `CEGTESTD_*` | CEGTESTD (Mode D, 320x200) | 1 = DPL / palette value range, 2 = pair rules, 3/3B = CEG OFF calibration |
+| `FRACTAL_v3.png`, `RAYDEMO_v3.png` | `FRACTAL A`, `RAYDEMO` with encoder v3 | no sky sawtooth, no smears, AUDIT ok |
+| `cegtest_p*`, `dflt_palette`, `paltest`, `fractal`, `raydemo` | earlier demos (Sep 2026) | old encoder: sawtooth, smears, streaks |
 | `photos/IMG_5430/5431.JPEG` | CEGTEXT pages 3 and 2 | phone photos of the CRT |
 | `preview/cegtext.png` | CEGTEXT | Linux preview, not hardware |
 
@@ -29,6 +31,9 @@ Names follow the command that produced them, e.g. `CEGTEXT_2C.png` is
 `ACADCEG_HW_round1` (`ACADCEG C Z140 T12 D`, light-linear) and
 `ACADCEG_HW_round3` (same view, thin codes) and `WIRE3D_HW_v2`
 (`WIRE3D D`, still ball, new CEG lines; byte-identical to the preview).
+`CEGTESTD_HW` (`CEGTESTD 1 D`, page 1 as written), `FRACTAL_HW_v3` and `RAYDEMO_HW_v3` (`FRACTAL D`, `RAYDEMO D`, encoder v3):
+FRACTAL byte-identical to DOSBox and Linux; RAYDEMO differs from DOSBox
+in 400 bytes (FPU rounding moves a few run boundaries by one pixel).
 
 `bench/` holds benchmark text files written on the 386:
 `WIRE3D_v1_BENCH_I.TXT` (IIT detected) and `_N` (387 paths only),

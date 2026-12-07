@@ -119,6 +119,29 @@
   emulation (Mix = 223 - C, code 223 = pure A) was replaced.
   CegModeDCode converts a B fraction to the nearest code.
 
+  Advanced-8 (Mode 15 = D + DPL) MEASURED 2026-12-07 (CEGTESTD,
+  320x200 mode 13h):
+    Pair (A, B): the SAME rule as Mode C, not "A = first solid of
+      the scanline" (which FRACTAL/RAYDEMO's encoder assumed):
+        per scanline (A, B) start as (0, 0)
+        solid S after a solid T:  A := T, B := S
+        solid S after a code:     B := S  (A kept)
+        code: no state change
+      Evidence: runs R G W then codes blend W/W (all white); a
+      single G then W blends G/W; after codes, R G then codes
+      blends R/G; R G Bl blends G/Bl; a lone G after codes keeps A.
+    Display: a solid whose RIGHT neighbour is a code shows the
+      previous pixel's output (hidden latch); a solid followed by
+      a solid shows itself, also right after codes (R at x 160 in
+      band 7 is visible, the G after it is not).
+    So a run needs only two set-up pixels, no DPL: [lo][hi] codes
+      -> lo shows lo, hi shows lo too, then codes blend lo/hi.
+    DPL data bytes are 8-bit (0..255), not 6-bit: 6-bit data gives
+      1/4 voltage (the RAYDEMO sky sawtooth).  The 5 DPL pixels
+      show the previous pixel's colour.
+    A DAC entry written through $3C8/$3C9 while CEG is on also takes
+      8-bit values: with CEG on the palette is 24-bit.
+
   Kalwa naming discrepancy [KW vs DS]:
     Kalwa calls the LINE colour "new" and the BACKGROUND "old".
     The datasheet calls the same line colour Color A (= old, already

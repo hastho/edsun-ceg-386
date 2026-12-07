@@ -2,8 +2,19 @@
   RAYDEMO.PAS - Edsun CEG Mode D Ray-Traced Billiard Balls Demo
 
   Three billiard balls on a checkered floor, ray-traced with
-  Lambert diffuse shading + ambient, encoded with the adjacent-pair
-  CEG Mode D encoder (CEGRASTR.INC).
+  Lambert diffuse shading + ambient, encoded with the CEG Mode D
+  encoder in CEGRASTR.INC.
+
+  Encoder v3 (2026-12-07, measured chip model, see CEGRASTR.INC):
+  each run is [P][Q] + blend codes, two set-up pixels, no dynamic
+  palette load; the 175-entry scene palette is written with 8-bit
+  values after CEG is switched on.  The old encoder reloaded one
+  entry per run with 6-bit data the chip reads as 8-bit, which
+  caused the sky sawtooth and the 6-px smears beside the balls.
+
+  Command line:  RAYDEMO [span] [D]
+    span  max palette entries per blend run (2..32, default 2)
+    D     write the encoded draw rows to RAYDEMO.VRM and quit
 
   Lighting model (consistent point light):
     - Single point light at (-3, 8, 2): upper-left, in front of
@@ -89,6 +100,9 @@ CONST
 VAR
   GraphDriver, GraphMode : Integer;
   Ch      : Char;
+  DoDump  : Boolean;
+  Arg     : STRING;
+  I, V, Code : Integer;
 
   { Ball centres + radii + palette base }
   BallCx, BallCy, BallCz, BallR : ARRAY[0..2] OF TFloat;
@@ -533,7 +547,8 @@ VAR
   R0, G0, B0, R1, G1, B1 : Integer;
   DR, DG, DB, FR, FG, FB : TFloat;
 BEGIN
-  { Fill each palette entry 16..190 by interpolating between stops }
+  { Fill each palette entry 16..190 by interpolating between stops.
+    8-bit values: call after SetCegMode. }
   for I := 0 to CEG_RAMP_N - 1 do
   begin
     Idx := I;  { 0-based within ramp }
@@ -564,8 +579,12 @@ BEGIN
     FG := G0 + Frac * DG;
     FB := B0 + Frac * DB;
     R := Round(FR);  G := Round(FG);  B := Round(FB);
-    CegSetPalette(CEG_FIRST_RAMP + I, R, G, B);
+    CegSetPal8(CEG_FIRST_RAMP + I, R, G, B);
   end;
+  { stops: the entries where the ramp changes direction; runs never
+    blend across them }
+  for J := 0 to NS - 1 do CegSetStop(STOPS[J, 0]);
+  CegBuildStops;
 END;
 
 { ===============================================================
@@ -586,8 +605,24 @@ BEGIN
   end;
 {$ENDIF}
 
+  CegRastInit;
+  DoDump := False;
+  for I := 1 to ParamCount do
+  begin
+    Arg := ParamStr(I);
+    if UpCase(Arg[1]) = 'D' then
+      DoDump := True
+    else
+    begin
+      Val(Arg, V, Code);
+      if (Code = 0) and (V >= 2) and (V <= 32) then CegMaxSpan := V;
+    end;
+  end;
+
+  { Mode 15 (Advanced-8 + DPL), the mode the rules were measured
+    in; no DPL sequences are written.  Palette after CEG on: 8-bit. }
+  SetCegMode(CEG_D + EDP_ON);
   LoadScenePalette;
-  SetCegMode(CEG_D + EDP_ON);   { Mode 15: Advanced-8 + DPL (EDP) }
 
   { Camera matrix: looking straight at +Z, up = +Y, right = +X.
     Camera at y=3.5, z=-9.0 -- higher and further back so the
@@ -616,6 +651,21 @@ BEGIN
     precomputed direction needed -- every hit derives its own
     light vector so shading and shadows stay consistent. }
 
+  if DoDump then
+  begin
+    CegDumpStart('RAYDEMO.VRM');
+    RenderBilliards;
+    CegDumpStop;
+    SetCegMode(NO_CEG);
+    {$IFDEF HARDWARE}
+    SetVideoMode($03);
+    {$ELSE}
+    CloseGraph;
+    CegErrReport('RAYDEMO');
+    {$ENDIF}
+    Halt;
+  end;
+
   RenderScene;
 
   Ch := #0;
@@ -634,5 +684,6 @@ BEGIN
   SetVideoMode($03);
 {$ELSE}
   CloseGraph;
+  CegErrReport('RAYDEMO');
 {$ENDIF}
 END.

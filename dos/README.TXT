@@ -55,6 +55,22 @@ guess (Mode D model) -- only the real screen answers the questions.
 A phone photo of pages 1 and 2 helps if the capture device does not
 handle 800x600.
 
+FRACTAL / RAYDEMO encoder v3 (CEGRASTR.INC, measured Mode D rules)
+-----------------------------------------------------------------
+Build: in GO.BAT.  Run: CAPFRAY.BAT, save FRACTAL_V3.PNG and
+RAYDEMO_V3.PNG, bring back FRACTAL.VRM and RAYDEMO.VRM.
+Look at: the RAYDEMO sky (no sawtooth), the floor right of the balls
+(no smears), FRACTAL's blue areas (no horizontal streaks).
+Args: FRACTAL [A|I|D] [span], RAYDEMO [span] [D]; span = 2..32.
+
+CEGTESTD (Mode D / Advanced-8 measurement at 320x200, mode 13h)
+---------------------------------------------------------------
+Build: in GO.BAT.  Run: CAPTSTD.BAT, save CEGTESTD_3, _1, _2, _3B.PNG
+as it prints, and bring back CEGTESTD.VRM.  Page 1 = EDP and palette
+value range (6-bit or 8-bit), page 2 = which solids form the blend
+pair, page 3 = CEG OFF calibration bars.  The Linux preview shows
+the model assumed so far; only the real screen answers.
+
 CEGTXTC (800x600 mono desktop, anti-aliased text, mode $58)
 -----------------------------------------------------------
 Files: CEGTXTC.PAS, CEGMODEC.INC, CEGOUTL.INC, CEGFONT.INC, CEGMODE.INC

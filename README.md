@@ -313,48 +313,48 @@ What it shows, honestly:
 
 ---
 
-### FRACTAL — CEG image colour-transition demo
+### FRACTAL and RAYDEMO — CEG Mode D "high colour"
 
-`FRACTAL.PAS` addresses the second capability of the Edsun chip: improving colour
-accuracy in image rendering, not just anti-aliasing geometry edges.
+`FRACTAL.PAS` (smooth Mandelbrot) and `RAYDEMO.PAS` (ray-traced billiard
+balls) use the chip's second capability: blending between palette colours
+inside an image, in VGA mode 13h (320×200, Mode 15 = Advanced-8 + DPL).
+Both share the row encoder in `CEGRASTR.INC`; each pixel is a fractional
+position on a 175-entry palette ramp (entries 16–190).
 
-The PC Magazine review described an Edsun image converter that pre-processed Targa
-files, embedding CEG blend-ratio bytes alongside pixel data so the ADV714x chip could
-interpolate palette colours **horizontally** in real time.  In Mode D, the chip has
-223 solid palette entries and 32 blend steps between any horizontally adjacent pair —
-effectively giving ~740,000 simultaneous colours from a 256-colour frame buffer.
+**Encoder v3 (2026-12-07), built on the measured rules** (`CEGTESTD`, see
+the `CEGMODE.INC` header):
 
-The demo runs in **VGA mode 13h (320×200, 256 colours)** and shows two scenes:
+- the blend pair is set by two touching solids, as in Mode C (not "first
+  solid of the scanline", which the earlier encoder assumed);
+- a solid followed by a code shows the previous colour;
+- dynamic palette load (DPL) data and palette writes with CEG on are 8-bit.
 
-**Scene 1 — Mandelbrot set**  
-The quintessential "386 power demo" of 1991.  191 palette entries are loaded as a
-smooth spectrum gradient (deep blue → cyan → green → yellow → red).  Without CEG, the
-discrete palette steps show as visible colour-band contour lines.  In the CEG right
-half, horizontally adjacent pixels from different colour bands receive an interpolated
-blend pixel, dissolving the hard edges into smooth gradients.
+Each run is written as `[P][Q]` + blend codes: two set-up pixels, both
+showing P, then 32-step blends between P and Q.  P and Q are entries at most
+two apart on one straight segment of the ramp.  The palette is written with
+8-bit values after CEG is switched on.
 
-**Scene 2 — Raytraced spheres**  
-Three Phong-shaded spheres with shadow casting.  The specular highlight gradient
-(dark → grey → white) is a textbook case for CEG colour-transition smoothing: without
-CEG the highlight shows discrete brightness rings; with CEG they blend continuously.
-The raytrace also demonstrates the classic 386/FPU benchmark genre of the era.
+The earlier encoder reloaded one palette entry per run (5 DPL pixels plus 1–2
+latch pixels, all showing the previous colour), and sent the reload as 6-bit
+values that the chip reads as 8-bit.  That caused the RAYDEMO sky sawtooth,
+the 6-px smears to the right of the balls and FRACTAL's streaks.
 
-**Screen layout:**
+**What the blends add.** The previews compute the error against the ideal
+colour (mean of |R|,|G|,|B| in 8-bit units, default view):
 
-```
-x   0–159   plain VGA (hard palette steps visible)
-x 160–319   CEG Mode D (horizontal colour transitions blended)
-y 184–199   status bar: scene name, CEG state, controls
-```
+| Demo | CEG v3 | nearest of 175 8-bit entries, no blends |
+|---|---|---|
+| FRACTAL | 0.64 | 0.76 |
+| RAYDEMO | 0.36 | 0.69 |
 
-**Controls:** `S`/`SPACE` = next scene · `A` = toggle CEG right-half ·
-`+`/`-` = zoom Mandelbrot · `C`/`D`/`W`/`X` = pan · `ESC` = quit
+With a dense 8-bit ramp the blends refine an already smooth picture: the
+visible gain over the old version comes mostly from the corrected encoder and
+the 8-bit palette, which a plain VGA DAC cannot store (6-bit).
 
-**DOS notes:** In VGA mode 13h, `PlotPlain` writes directly to segment `$A000`
-and `PlotCEG` emits Mode D blend codes into the same VRAM.  The CEG chip reads the
-horizontal scanline stream and performs the blending in real time at DAC output,
-with no CPU involvement beyond writing the cue bytes.  The palette (indices 0–190)
-is loaded once at startup via BIOS INT 10h AX=1012h.
+**Command line:** `FRACTAL [A|I|D] [span]`, `RAYDEMO [span] [D]`.  `D` writes
+the encoded rows to `FRACTAL.VRM` / `RAYDEMO.VRM` and quits; `span` sets the
+maximum P–Q distance (default 2).  FRACTAL keys: `+`/`-` zoom, `4 6 8 2` pan,
+`A` VRAM audit, `I` ramp strip, `M`/`R` redraw, `Esc` quit.
 
 ---
 
