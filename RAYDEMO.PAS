@@ -18,15 +18,10 @@
       darkening toward the horizon (Diffuse = Ly falls with
       distance).
 
-  IIT 3C87 spatial matrix enhancement:
-    The IIT 3C87-25 has 24 FP registers in 3 banks of 8 (FSBP0/1/2).
-    This demo uses FSBP banking to keep ball data in separate
-    register banks during the per-pixel intersection loop:
-      Bank 1: ball 0 centre + radius (4 Doubles)
-      Bank 2: ball 1 centre + radius (4 Doubles)
-      Bank 0: ball 2 + ray dir + results
-    On a standard 387 the FSBP opcodes are NOPs (portable).
-    See MYSTIFY.PAS for the FSBP banking pattern.
+  IIT 3C87 banking: removed (2026-12).  Earlier versions wrapped
+    the sphere tests in "FSBP" bank switches coded as DB $DB,$E0/
+    $E1/$E2 -- really FENI/FDISI/FNCLEX, no-ops on a 387, so no bank
+    was ever switched.  WIRE3D.PAS shows a real use (F4X4).
 
   Controls:  R = redraw    ESC = quit
 
@@ -44,7 +39,6 @@ PROGRAM RAYDEMO;
 {$IFNDEF FRONTLINUX}
   {$N+}
   {$E-}
-  {$DEFINE IIT_3C87}
 {$ENDIF}
 
 USES
@@ -213,52 +207,33 @@ BEGIN
 END;
 
 {---------------------------------------------------------------
-  InShadow - test if a point is shadowed by any sphere.
-  LX/LY/LZ = normalised direction from the point to the light
-  (from LightAt), Dist = distance to the light (ray length cap).
-  FSBP banking keeps ball 0/1 data in their register banks.
----------------------------------------------------------------}
-{---------------------------------------------------------------
   InShadow - test if point (PX,PY,PZ) is shadowed by any sphere.
   LX/LY/LZ = normalised direction from the point to the light
   (from LightAt), Dist = distance to the light (ray length cap).
-  FSBP banking keeps ball 0/1 data in their register banks.
 ---------------------------------------------------------------}
 FUNCTION InShadow(PX, PY, PZ, LX, LY, LZ, Dist : TFloat) : Boolean;
 VAR
   T : TFloat;
 BEGIN
-  { Ball 0: bank 1 }
-{$IFDEF IIT_3C87}
-  ASM DB $DB,$E1 END;
-{$ENDIF}
+  { Ball 0 }
   T := RaySphere(PX, PY, PZ, LX, LY, LZ,
                  BallCx[0], BallCy[0], BallCz[0], BallR[0]);
-{$IFDEF IIT_3C87}
-  ASM DB $DB,$E0 END;
-{$ENDIF}
   if (T > 0.001) and (T < Dist) then
   begin
     InShadow := True;
     Exit;
   end;
 
-  { Ball 1: bank 2 }
-{$IFDEF IIT_3C87}
-  ASM DB $DB,$E2 END;
-{$ENDIF}
+  { Ball 1 }
   T := RaySphere(PX, PY, PZ, LX, LY, LZ,
                  BallCx[1], BallCy[1], BallCz[1], BallR[1]);
-{$IFDEF IIT_3C87}
-  ASM DB $DB,$E0 END;
-{$ENDIF}
   if (T > 0.001) and (T < Dist) then
   begin
     InShadow := True;
     Exit;
   end;
 
-  { Ball 2: bank 0 }
+  { Ball 2 }
   T := RaySphere(PX, PY, PZ, LX, LY, LZ,
                  BallCx[2], BallCy[2], BallCz[2], BallR[2]);
   InShadow := (T > 0.001) and (T < Dist);
@@ -270,7 +245,7 @@ END;
   Per pixel:
     1. Compute screen coordinates from pixel position.
     2. Ray direction = camera_matrix * screen_coord (3x3 multiply).
-    3. Test 3 spheres (IIT 3C87 FSBP banking for balls 0+1).
+    3. Test 3 spheres.
     4. If no sphere hit, test floor plane.
     5. If no floor hit, sky background.
     6. Compute Lambert shading (N dot L) + ambient.
@@ -310,44 +285,29 @@ BEGIN
       RZ := CamRZ * SX + CamUZ * SY + CamFZ;
       VecNorm(RX, RY, RZ);
 
-      { Test 3 spheres for intersection.
-        IIT 3C87 FSBP banking: balls 0 and 1 data stay in
-        register banks 1 and 2 across the per-pixel loop,
-        avoiding memory reloads.  On standard 387, FSBP is NOP. }
+      { Test 3 spheres for intersection }
       BestT := 1e30;
       Hit := -1;
 
-      { Ball 0: bank 1 }
-{$IFDEF IIT_3C87}
-      ASM DB $DB,$E1 END;  { FSBP1: bank 1 }
-{$ENDIF}
+      { Ball 0 }
       T := RaySphere(CamOX, CamOY, CamOZ, RX, RY, RZ,
                      BallCx[0], BallCy[0], BallCz[0], BallR[0]);
-{$IFDEF IIT_3C87}
-      ASM DB $DB,$E0 END;  { FSBP0: restore }
-{$ENDIF}
       if (T > 0.0) and (T < BestT) then
       begin
         BestT := T;
         Hit := 0;
       end;
 
-      { Ball 1: bank 2 }
-{$IFDEF IIT_3C87}
-      ASM DB $DB,$E2 END;  { FSBP2: bank 2 }
-{$ENDIF}
+      { Ball 1 }
       T := RaySphere(CamOX, CamOY, CamOZ, RX, RY, RZ,
                      BallCx[1], BallCy[1], BallCz[1], BallR[1]);
-{$IFDEF IIT_3C87}
-      ASM DB $DB,$E0 END;  { FSBP0: restore }
-{$ENDIF}
       if (T > 0.0) and (T < BestT) then
       begin
         BestT := T;
         Hit := 1;
       end;
 
-      { Ball 2: bank 0 (default) }
+      { Ball 2 }
       T := RaySphere(CamOX, CamOY, CamOZ, RX, RY, RZ,
                      BallCx[2], BallCy[2], BallCz[2], BallR[2]);
       if (T > 0.0) and (T < BestT) then

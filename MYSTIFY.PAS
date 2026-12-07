@@ -53,24 +53,15 @@
   overlap of fresh lines over still-visible coloured trails is
   what produces the colour-to-colour CEG blending effect.
 
-  IIT 3C87-25 register banking
-  ----------------------------
-  The IIT 3C87 coprocessor has 24 FP registers in three banks of
-  eight, selectable with proprietary instructions:
-
-      FSBP0  opcode: DB $DB, $E0  -- activate bank 0 (default)
-      FSBP1  opcode: DB $DB, $E1  -- activate bank 1
-      FSBP2  opcode: DB $DB, $E2  -- activate bank 2
-
-  Each Cos/Sin call in AdvancePhysics loads and unloads FP register
-  stack entries.  With the three-bank architecture, endpoint-A trig
-  values stay in bank 1 and endpoint-B values stay in bank 2 while
-  bank 0 handles the integer conversions.  This eliminates register
-  spills to memory between the four trig calls per line per frame.
-
-  On a standard Intel 387 these opcodes are silently ignored
-  (reserved encodings treated as NOPs), so the code is fully
-  compatible with non-IIT coprocessors.
+  IIT 3C87 register banking: removed (2026-12)
+  --------------------------------------------
+  Earlier versions wrapped the Cos/Sin calls in "FSBP" bank
+  switches coded as DB $DB,$E0/$E1/$E2.  Those bytes are really
+  FENI, FDISI and FNCLEX, which a 387 executes as no-ops, so no
+  bank was ever switched.  The real encodings (IIT data sheet) are
+  E8/EB/EA, but switching banks around compiler-generated trig code
+  would gain nothing anyway: every value is reloaded from memory.
+  WIRE3D.PAS shows a real use of the IIT extensions (F4X4).
 
   Direct VGA pixel writes
   -----------------------
@@ -101,7 +92,7 @@
              (Paradise VGA 16 card, UHER/ASI system, Germany 1991)
   Validated: Confirmed working on real hardware at 800x600 SVGA.
              CEG Mode C colour-to-colour blending visible at line
-             intersections.  IIT 3C87 FSBP bank switching active.
+             intersections.
              Direct VGA Set/Reset pixel writes at ~50 cycles/pixel.
   Compiler : Turbo Pascal 5.5 / 6.0  (DOS, real hardware)
              Free Pascal 3.x          (Linux/WSL2, ptcgraph)
@@ -116,17 +107,10 @@ PROGRAM MYSTIFY;
 { FPU directives (hardware path only):
     N+  use hardware coprocessor for all Double/Single/Extended arithmetic
     E-  no software emulation fallback -- FPU must be present
-  On this machine: IIT 3C87-25, fully 387-compatible + proprietary
-  register banking.  TP's built-in Real (48-bit) always uses software
+  On this machine: IIT 3C87-25, fully 387-compatible.  TP's built-in Real (48-bit) always uses software
   emulation regardless of N+; all physics uses Double to engage the FPU. }
 {$IFNDEF FRONTLINUX}
   {$N+}{$E-}
-{$ENDIF}
-
-{ Define IIT_3C87 to enable the proprietary FSBP register-banking
-  instructions.  Safe to remove if running on an Intel/Cyrix 387. }
-{$IFNDEF FRONTLINUX}
-  {$DEFINE IIT_3C87}
 {$ENDIF}
 
 USES
@@ -390,31 +374,7 @@ PROCEDURE AdvancePhysics;
   Phase wrapping to [-pi..pi]:
   The IIT 3C87 (and Intel 387) FCOS/FSIN instructions accept any
   argument but reduce accuracy for large values.  Wrapping keeps
-  the argument in the first period where FPU trig is most precise.
-
-  IIT 3C87 register banking:
-  -------------------------
-  FSBP1 (DB $DB,$E1): activate register bank 1.
-    The Cos/Sin calls for endpoint A execute with bank 1 as the
-    active register file.  Their intermediate results (arguments,
-    partial products, results) remain in bank 1 registers.
-
-  FSBP2 (DB $DB,$E2): activate register bank 2.
-    Endpoint B trig runs in bank 2; bank 1 values are unaffected.
-
-  FSBP0 (DB $DB,$E0): restore bank 0 (the default).
-    Integer Round() and all subsequent non-FP code use bank 0.
-
-  Without FSBP, each Cos/Sin call pushes its argument onto the
-  8-entry FP stack and pops the result.  With three lines and two
-  endpoints each that is 12 trig calls per frame -- on a standard
-  387 the stack must be managed carefully to avoid overflow.  The
-  IIT's three independent banks each have 8 registers, so all 12
-  values can reside on-chip simultaneously across the three banks.
-
-  On an Intel or Cyrix 387 FSBP is a reserved opcode that executes
-  as a NOP, so the IIT_3C87 path is safe on all 387-compatible FPUs
-  but only provides a performance benefit on the actual IIT chip. }
+  the argument in the first period where FPU trig is most precise. }
 VAR
   J : Integer;
 BEGIN
@@ -438,28 +398,10 @@ BEGIN
       if EB.PhY >  3.14159 then EB.PhY := EB.PhY - 6.28318;
       if EB.PhY < -3.14159 then EB.PhY := EB.PhY + 6.28318;
 
-{$IFDEF IIT_3C87}
-      { Bank 1: compute endpoint A pixel coordinates.
-        The Cos and Sin calls' intermediate FP values stay in
-        bank 1 registers while bank 0 remains clean for other use. }
-      ASM DB $DB,$E1 END;  { FSBP1: switch to FP register bank 1 }
-      A.X := SCR_CX + Round(LIS_AX * Cos(EA.PhX));
-      A.Y := SCR_CY + Round(LIS_AY * Sin(EA.PhY));
-
-      { Bank 2: compute endpoint B.  Bank 1 values are unaffected. }
-      ASM DB $DB,$E2 END;  { FSBP2: switch to FP register bank 2 }
-      B.X := SCR_CX + Round(LIS_AX * Cos(EB.PhX));
-      B.Y := SCR_CY + Round(LIS_AY * Sin(EB.PhY));
-
-      { Bank 0: restore default for all non-IIT code that follows }
-      ASM DB $DB,$E0 END;  { FSBP0: restore FP register bank 0   }
-{$ELSE}
-      { Standard Intel/Cyrix 387 or software FPU: no bank switching }
       A.X := SCR_CX + Round(LIS_AX * Cos(EA.PhX));
       A.Y := SCR_CY + Round(LIS_AY * Sin(EA.PhY));
       B.X := SCR_CX + Round(LIS_AX * Cos(EB.PhX));
       B.Y := SCR_CY + Round(LIS_AY * Sin(EB.PhY));
-{$ENDIF}
 
       { Rotate colour: change every ERASE_DELAY/2 frames so the new
         colour is always different from the still-visible lingering trail,

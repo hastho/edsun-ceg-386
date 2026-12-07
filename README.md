@@ -77,29 +77,63 @@ the 50 MHz limit with comfortable margin. The chip is the bottleneck for 1024×7
 
 ### IIT 3C87-25 coprocessor — proprietary extensions
 
-Beyond standard Intel 387DX compatibility, the IIT 3C87 adds:
+Beyond standard Intel 387DX compatibility, the IIT 3C87 adds (encodings
+from the IIT 3C87DX data sheet, instruction table p. 25):
 
 **24 registers in 3 banks** (vs Intel's 8):
-- `FSBP0` (`DB $DB,$E0`) — switch active register file to bank 0
-- `FSBP1` (`DB $DB,$E1`) — switch to bank 1
-- `FSBP2` (`DB $DB,$E2`) — switch to bank 2
-- Allows keeping matrix/vector data on-chip across multiple operations,
-  eliminating memory round-trips for intermediate values
+- `FSBP0` (`DB $DB,$E8`) — select bank 0 (the default after power-up)
+- `FSBP1` (`DB $DB,$EB`) — select bank 1
+- `FSBP2` (`DB $DB,$EA`) — select bank 2
+- 6 clocks each.  (The data sheet's sample listing on p. 26 writes
+  `0EBh` for fsb0 as well; that is a typo, the table says E8.)
 
-**F4X4 matrix instruction** (`DB $DB,$F1`):
-- Multiplies a 4×4 matrix (in banks 1/2) by a 4×1 vector (ST0–ST3)
-- Returns result vector in ST0–ST3 in a single hardware pass
-- Designed for 3D transform pipelines (scale/rotate/translate) — the
-  core operation of CAD and early 3D rendering software circa 1990
+**F4X4 matrix instruction** (`DB $DB,$F1`, 242 clocks):
+- Multiplies a 4×4 matrix held in banks 1 and 2 by the vector in
+  ST0–ST3 of bank 0 and leaves the result vector there
+- Bank 1 holds A02 A12 A22 A32 A03 A13 A23 A33, bank 2 holds
+  A00 A10 A20 A30 A01 A11 A21 A31, each pushed in that order (the
+  data sheet's `_F4X4` listing); the matrix stays resident, so a
+  stream of vertices costs 4 loads + F4X4 + 4 stores each
 
-`FRACTAL.PAS` uses FSBP bank switching in the Phong shading path when
-compiled with `{$DEFINE IIT_3C87}`, keeping the surface normal vector
-in bank 1 across successive dot product calculations.
+`WIRE3D.PAS` uses it: one matrix (spin × tilt × lean) per frame,
+loaded once into banks 1/2, then all 96 sphere vertices through
+F4X4.  Key `F` switches between the original integer transform, a
+hand-written 387 path and F4X4; `T` (or arg `B`) benchmarks them and
+cross-checks 387 against F4X4.  The chip is detected with the data
+sheet's own test (1.0 in every register, F4X4 must give 4.0).
+
+Measured on the 386DX-25 (µs per frame of 96 vertices): Q14 integer
+44,938, 387 7,216, F4X4 3,907, of which 564 is the matrix set-up;
+F4X4 matches the 387 path to 0 px.  Per vertex that is about 1,730
+clocks for the 387 path against 870 for F4X4: F4X4 itself takes 242,
+the rest is the CPU–FPU handover, about 70 clocks per FPU instruction
+(24 instructions per vertex on the 387 path, 9 with F4X4).  The
+transform is a small share of the frame, though: drawing the ball
+took 0.3 s (aliased) to 0.5 s (CEG) with the original Pascal pixel
+code, so F4X4 made no visible difference.  The drawing has since
+been rewritten in assembler (see WIRE3D below).
+
+**WIRE3D's CEG lines** were written before the chip was measured: they
+doubled steep lines and used the blend codes in reverse order, so the
+aliased mode looked better.  They now use real coverage, one run per
+scanline and the measured "code + hidden solid" set-up.  The result
+is smooth but softer and wider than 1-px aliased lines, line
+junctions on one scanline fight over the single colour pair, and CEG
+writes about three times as many pixels, so it costs frame rate: the
+same trade-off as in ACADCEG.
+
+**Correction:** earlier versions of this README, `MYSTIFY.PAS` and
+`RAYDEMO.PAS` used `DB $DB,$E0/$E1/$E2` as FSBP0/1/2.  Those bytes are
+FENI, FDISI and FNCLEX, which a 387 executes as no-ops (FNCLEX clears
+exception flags), so the "banking" paths in MYSTIFY and RAYDEMO never
+switched banks.  They are harmless but give no benefit.
 
 **Note on software support**: The IIT extensions were rarely used in
-commercial software because developers targeted Intel hardware exclusively.
-The Panacea AutoCAD DLD driver (the primary CEG application) would have
-run in standard 387-compatible mode on this machine.
+commercial software.  Documented users of F4X4 are Schroff
+Development's Silver Screen and Evolution Computing's Fast-CAD 3-D,
+plus a special build of the TRNSFORM benchmark.  The Panacea AutoCAD
+DLD driver (the primary CEG application) would have run in standard
+387-compatible mode on this machine.
 
 ## Historical background
 

@@ -1,0 +1,9 @@
+WIRE3D, us per frame (96 vertices, ball at rest position)
+IIT 3C87 F4X4 test: passed
+transform   Q14   44938
+transform   387    7216
+transform  F4X4    3907
+matrix set-up alone (in 387 and F4X4)      564
+clear+draw ball into RAM, CEG     521787
+clear+draw ball into RAM, alias   315818
+max difference 387 vs F4X4: 0 px

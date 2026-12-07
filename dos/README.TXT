@@ -73,3 +73,19 @@ Keys: A = CEG on/off, L = light-linear/thin, + - zoom, arrows pan, [ ] twist, Ho
       B = benchmark (draw / encode / VRAM write, aliased vs CEG vs
       direct BGI-style pixel writes), R = regen, Esc = quit.
 Please also note the REGEN time on the command line.
+
+WIRE3D (Boing ball, 640x480 mode 12h) with IIT 3C87 F4X4 path
+-------------------------------------------------------------
+Files: WIRE3D.PAS, CEGMODE.INC, CEGMODEC.INC.  Needs GRAPH.TPU and
+EGAVGA.BGI.  Build: in GO.BAT.  Run: CAPWIRE.BAT and save the PNG
+names it prints; bring back WBENCH2.TXT and WIRE3D.VRM.
+New CEG lines (real coverage, one run per scanline, measured chip
+rules) and assembler line drawing.
+Vertex transform, key F: Q14 (integer, original), 387 (4x4 matrix,
+hand-written 387 code), F4X4 (matrix in IIT banks 1+2, one F4X4 per
+vertex).  T = benchmark on the status line (ms): transforms, matrix
+set-up, drawing, copy to VRAM, 'd' = largest pixel difference
+between 387 and F4X4 (should be 0).
+Args: A = start without CEG, S = still ball (for captures),
+B = benchmark only (WIRE3D.BEN), D = one still frame to WIRE3D.VRM,
+N = skip the IIT test (if WIRE3D hangs at start on a non-IIT FPU).

@@ -22,30 +22,33 @@
   artifact is ONE clean tear line instead of progressive line-by-line
   drawing or double-ball ghosting.
 
-  WHY THIS KILLS THE CEG/NON-CEG SPEED GAP
-  ----------------------------------------
-  There is NO erase pass and NO pair-setup overhead on the critical
-  path: "erase" = clearing RAM (free-ish), the CEG pair pixel is one
-  RAM write, blend codes cost exactly the same as solid colours
-  (same BufPixel call, 4 plane RMWs).  CEG and non-CEG rendering are
-  now EQUAL speed by construction.
+  CEG LINES (rewritten 2026-12 after the CEGTESTC measurements)
+  ------------------------------------------------------------
+  The old line code followed a wrong chip model: it doubled every
+  steep line with an extra solid pixel and used the blend codes in
+  reverse order (on the real chip code 15 shows 15/16 of the pair's
+  FIRST colour, here black), so shallow lines came out dotted and
+  the aliased mode looked better.  AALine now gives every line real
+  coverage (Wu-style, two pixels per column or row), regroups the
+  pixels into one run per scanline and writes each run as
+  code + hidden solid + coverage codes, so the chip blends black
+  with the line colour.  Limits that come from the chip: AA lines
+  look softer and wider than 1-px aliased ones, the faintest code
+  still shows a third of the colour's voltage, and where several
+  lines meet on one scanline (poles, junctions) the later line's
+  colour pair wins.  CEG also writes about three times as many
+  pixels as aliased drawing, so it costs frame rate.
 
-  CEG COMPATIBILITY
-  -----------------
-  The ADV7146 chip interprets pixel values during the DISPLAY SCAN,
-  regardless of how they reached VRAM.  Blend codes 8..15 set plane
-  bit 3 (value >= 8), so the buffer keeps all 4 planes and the copy
-  transfers them verbatim.  The chip's per-scanline colour context
-  sees: [black ...][solid fg pixel][blend codes ...][black ...] --
-  exactly the final VRAM sequence the validated direct-VRAM path
-  produced.  (The old BlendTo pre-write at the pair-setup position
-  wrote to the SAME address as the Color write, so only the final
-  value ever reached VRAM -- the buffer reproduces that final
-  content and skips the redundant write.)
+  DRAWING SPEED
+  -------------
+  BufPixel, the aliased Bresenham loop and the CEG run writer are
+  assembler on the DOS build (all four planes written inline, no
+  call per pixel).  On the 386 the old Pascal BufPixel took about
+  0.3 s per ball; see the benchmark (key T, arg B) for the rest of
+  the frame budget: transform, draw, copy to VRAM.
 
-  P4 (inline-asm VgaPixel) from the review is MOOT under this
-  architecture: no per-pixel VRAM writes remain, only the row-wise
-  Move() copy.
+  The Linux preview uses the same plane buffers and sends each row
+  through the exact Mode C chip model (CEGMODEC.INC).
 
   Sphere geometry
   ---------------
@@ -96,8 +99,37 @@
   erases shadow rows.  (The ball's bottom pole touches the floor
   line row exactly at bounce; that row is white anyway.)
 
-  Controls: A = toggle CEG   SPACE = jump   +/- = speed
-            R = reverse   ESC = quit
+  IIT 3C87 F4X4 VERTEX TRANSFORM
+  ------------------------------
+  Three interchangeable vertex transforms (key F):
+    Q14   the original integer path (TP LongInt mul/div)
+    387   one 4x4 matrix per frame, 3 rows x (3 FMUL + 3 FADD) per
+          vertex, hand-written 387 code (BASM)
+    F4X4  the same matrix loaded once per frame into the IIT 3C87's
+          extra register banks 1 and 2 (FSBP1/FSBP2), then each
+          vertex: 4 FLD into bank 0, F4X4 (one instruction, 242
+          clocks), 3 FISTP + 1 FSTP.
+  Encodings from the IIT 3C87DX data sheet, table p. 25:
+    FSBP0 = DB E8, FSBP1 = DB EB, FSBP2 = DB EA, F4X4 = DB F1.
+  (The sample listing on p. 26 writes 0EBh for fsb0 -- a typo.)
+  Bank layout as in the data sheet's _F4X4 listing (row-major
+  4x4 of Doubles, row stride 32 bytes):
+    bank 1: A02 A12 A22 A32 A03 A13 A23 A33   (pushed in this order)
+    bank 2: A00 A10 A20 A30 A01 A11 A21 A31
+    bank 0: W Z Y X pushed -> ST0 = X ... ST3 = W; F4X4 replaces
+            them with Xn Yn Zn Wn.
+  The matrix = spin (about the vertical axis) * 24-deg tilt * 24-deg
+  lean, so the sphere's base vertices are computed once at start.
+  The chip is detected with the data sheet's F4X4 test (load 1.0
+  everywhere, expect 4.0); arg N skips the test.  T benchmarks all
+  available paths (us per frame of 96 vertices) and cross-checks
+  387 against F4X4.  Arg B: benchmark only, write WIRE3D.BEN, quit.
+
+  Args: A = start aliased, S = still (ball and spin frozen, for
+  captures), B = benchmark only, N = skip the IIT test, D = draw one
+  still frame and write the four plane buffers to WIRE3D.VRM.
+  Controls: A = toggle CEG   F = transform   T = benchmark
+            SPACE = jump   +/- = speed   R = reverse   ESC = quit
   On `A`: the old ball is instantly blanked by clear+copy of its
   own dirty rect (no 1-frame palette flash of stray blend codes).
 
@@ -117,7 +149,7 @@ PROGRAM WIRE3D;
     BufLine uses Double for the blend fraction; on the IIT 3C87
     FDIV + FMUL + FRNDINT = ~20 cycles, faster than two integer
     DIV instructions (~40 cy each) that would otherwise be needed. }
-  {$N+}{$E-}
+  {$N+}{$E-}{$G+}
 {$ENDIF}
 
 USES
@@ -133,6 +165,7 @@ USES
   {$ENDIF}
 
 {$I CEGMODE.INC}
+{$I CEGMODEC.INC}
 
 CONST
   BGIPath   = 'C:\TP\BGI';
@@ -231,8 +264,22 @@ TYPE
   TPlaneBuf = ARRAY[0..PLANE_BYTES - 1] OF Byte;
   PPlaneBuf = ^TPlaneBuf;
 
+TYPE
+  TBaseV = ARRAY[0..NV * 4 - 1] OF Double;   { x y z w per vertex }
+
 VAR
   GraphDriver, GraphMode : Integer;
+
+  { Float transform }
+  Mat      : ARRAY[0..15] OF Double;   { row-major 4x4 }
+  BaseV    : TBaseV;
+  SavCW    : Word;
+  HasIIT   : Boolean;
+  XMode    : Integer;                  { 0 Q14, 1 387, 2 F4X4 }
+  BenchStr : String[80];
+  BenchUs  : ARRAY[0..6] OF LongInt;   { 0-2 xform, 3 matrix, 4/5 draw CEG/alias, 6 copy }
+  BenchDiff: Integer;
+  Still    : Boolean;            { arg S: ball and spin frozen }
   Ch        : Char;
   CegOn     : Boolean;
 
@@ -252,6 +299,8 @@ VAR
 
 {$IFDEF HARDWARE}
   GrErr : Integer;
+{$ELSE}
+  CopyRow : TRowC;              { preview: one unpacked row }
 {$ENDIF}
 
 { ================================================================
@@ -265,36 +314,101 @@ BEGIN
 END;
 {$ENDIF}
 
+{ Palette index -> colour value for BGI calls (the preview runs in a
+  true-colour mode, so it needs the RGB value of the index) }
+FUNCTION PalCol(I : Byte) : LongInt;
+BEGIN
+{$IFDEF HARDWARE}
+  PalCol := I;
+{$ELSE}
+  PalCol := CegPackColor(VGA_PAL_R[I], VGA_PAL_G[I], VGA_PAL_B[I]);
+{$ENDIF}
+END;
+
 { ================================================================
-  BufPixel  --  write one pixel into the RAM plane buffers
-  Colour c sets plane bit p where (c AND (1 shl p)) <> 0.
-  Blend codes 8..15 touch plane 3; solid colours 0..7 do not.
-  Clipped outside the screen; colour 0 = no-op (buffer pre-cleared).
-  ~4 RAM read-modify-writes, no port I/O.
+  BufPixel  --  write one pixel into the RAM plane buffers.
+  All four planes are always written (a solid over an earlier blend
+  code must clear plane 3).  Clipped to the screen.
+  Hardware: assembler, about 70 clocks per pixel (was ~500 in
+  Pascal).  Row offset = 80*Y = 16*Y + 64*Y.
   ================================================================ }
 {$IFDEF HARDWARE}
+PROCEDURE BufPixel(X, Y : Integer; C : Byte); assembler;
+asm
+  mov  ax, X
+  cmp  ax, SCR_W
+  jb   @xok                    { unsigned: also catches X < 0 }
+  jmp  @out
+@xok:
+  mov  dx, Y
+  cmp  dx, SCR_H
+  jb   @yok
+  jmp  @out
+@yok:
+  mov  di, dx
+  shl  di, 4
+  shl  dx, 6
+  add  di, dx                  { 80 * Y }
+  mov  cx, ax
+  shr  ax, 3
+  add  di, ax
+  and  cl, 7
+  mov  ch, $80
+  shr  ch, cl                  { CH = bit }
+  mov  cl, ch
+  not  cl                      { CL = ~bit }
+  mov  dl, C
+  les  bx, dword ptr BufPlane[0]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+  les  bx, dword ptr BufPlane[4]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+  les  bx, dword ptr BufPlane[8]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+  les  bx, dword ptr BufPlane[12]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+@out:
+end;
+{$ELSE}
 PROCEDURE BufPixel(X, Y : Integer; C : Byte);
 VAR
-  Ofs  : Word;
-  Bit  : Byte;
-  MaxP : Integer;
-  p    : Integer;
-  PB   : PPlaneBuf;
+  Ofs : Word;
+  Bit : Byte;
+  p   : Integer;
 BEGIN
   if (X < 0) or (X >= SCR_W) or (Y < 0) or (Y >= SCR_H) then Exit;
-  if C = 0 then Exit;                  { buffer is pre-cleared }
-  Ofs  := Word(Y) * 80 + Word(X) SHR 3;
-  Bit  := $80 SHR (X AND 7);
-  if C < 8 then MaxP := 2 else MaxP := 3;
-  for p := 0 to MaxP do
-  begin
-    PB := BufPlane[p];
+  Ofs := Word(Y) * 80 + Word(X) SHR 3;
+  Bit := $80 SHR (X AND 7);
+  for p := 0 to 3 do
     if (C AND (1 SHL p)) <> 0 then
-      PB^[Ofs] := PB^[Ofs] OR Bit
+      BufPlane[p]^[Ofs] := BufPlane[p]^[Ofs] OR Bit
     else
-      PB^[Ofs] := PB^[Ofs] AND (Bit XOR $FF);
-  end;
+      BufPlane[p]^[Ofs] := BufPlane[p]^[Ofs] AND (Bit XOR $FF);
 END;
+{$ENDIF}
 
 { ================================================================
   ClearDirtyRect  --  FillChar rows of all 4 planes (RAM, ~1 ms)
@@ -317,12 +431,13 @@ BEGIN
 END;
 
 { ================================================================
-  CopyDirtyRect  --  push rows to VRAM, one plane at a time
-  Sequencer Map Mask selects the destination plane; System.Move
-  compiles to REP MOVSB.  Ball rect ~= 340 rows x 43 B x 4 planes
-  ~= 58 KB ~= 20-30 ms on the ISA bus.  Neutral GC state first so
-  BGI's leftover raster settings cannot corrupt the copy.
+  CopyDirtyRect  --  push rows to VRAM, one plane at a time.
+  Hardware: Sequencer Map Mask selects the plane, System.Move does
+  REP MOVSB.  Preview: each whole row is unpacked and sent through
+  the exact Mode C chip model (CEGMODEC.INC), which needs the row
+  from x = 0 because the chip's colour pair runs along the scanline.
   ================================================================ }
+{$IFDEF HARDWARE}
 PROCEDURE CopyDirtyRect(X1, Y1, X2, Y2 : Integer);
 VAR
   p, y     : Integer;
@@ -347,82 +462,406 @@ BEGIN
   end;
   Port[$03C4] := 2;  Port[$03C5] := $0F;    { restore all planes }
 END;
+{$ELSE}
+PROCEDURE CopyDirtyRect(X1, Y1, X2, Y2 : Integer);
+VAR
+  y, x, p : Integer;
+  Ofs : Word;
+  Bit, V : Byte;
+BEGIN
+  for y := Y1 to Y2 do
+  begin
+    for x := 0 to SCR_W - 1 do
+    begin
+      Ofs := Word(y) * 80 + Word(x) SHR 3;
+      Bit := $80 SHR (x AND 7);
+      V := 0;
+      for p := 0 to 3 do
+        if (BufPlane[p]^[Ofs] AND Bit) <> 0 then V := V OR (1 SHL p);
+      CopyRow[x] := V;
+    end;
+    CmcPutSpan(y, CopyRow, X1, X2);
+  end;
+END;
 {$ENDIF}
 
 { ================================================================
-  BufLine  --  Bresenham into the back buffer (or ptcgraph on FPC)
-  DivB hoisted before REPEAT (loop-invariant).  Blend computed only
-  on the blend branch.  Pair-setup = ONE solid fg pixel at each new
-  scanline start (the chip registers Color B at scan time; the old
-  BlendTo pre-write hit the same address and never reached VRAM).
-  Y-dominant fix kept: extra solid fg pixel at X+SX per scanline.
+  AliasLine  --  plain Bresenham, solid colour
+  Hardware: the whole loop in assembler, the pixel written inline
+  into the four plane buffers (no call per pixel).
   ================================================================ }
-PROCEDURE BufLine(X1, Y1, X2, Y2 : Integer; Color : Byte; Ceg : Boolean);
-VAR
-  DX, DY    : Integer;
-  SX, SY    : Integer;
-  Err, E2   : Integer;
-  DivB      : Integer;
-  Blend     : Double;
 {$IFDEF HARDWARE}
-  LastY     : Integer;
-  BlendCode : Integer;
-{$ENDIF}
+PROCEDURE AliasLine(X1, Y1, X2, Y2 : Integer; Color : Byte); assembler;
+VAR
+  ADX, ADY, SX, SY, Err : Integer;
+asm
+  mov  ax, X2
+  sub  ax, X1
+  mov  SX, 1
+  jge  @ax1
+  neg  ax
+  mov  SX, -1
+@ax1:
+  mov  ADX, ax
+  mov  ax, Y2
+  sub  ax, Y1
+  mov  SY, 1
+  jge  @ay1
+  neg  ax
+  mov  SY, -1
+@ay1:
+  mov  ADY, ax
+  mov  ax, ADX
+  sub  ax, ADY
+  mov  Err, ax
+@loop:
+  mov  ax, X1
+  cmp  ax, SCR_W
+  jae  @adv
+  mov  dx, Y1
+  cmp  dx, SCR_H
+  jae  @adv
+  mov  di, dx
+  shl  di, 4
+  shl  dx, 6
+  add  di, dx
+  mov  cx, ax
+  shr  ax, 3
+  add  di, ax
+  and  cl, 7
+  mov  ch, $80
+  shr  ch, cl
+  mov  cl, ch
+  not  cl
+  mov  dl, Color
+  les  bx, dword ptr BufPlane[0]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+  les  bx, dword ptr BufPlane[4]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+  les  bx, dword ptr BufPlane[8]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+  les  bx, dword ptr BufPlane[12]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+@adv:
+  mov  ax, X1
+  cmp  ax, X2
+  jne  @step
+  mov  ax, Y1
+  cmp  ax, Y2
+  je   @done
+@step:
+  mov  ax, Err
+  shl  ax, 1                   { E2 }
+  mov  cx, ADY
+  neg  cx
+  cmp  ax, cx
+  jle  @nox
+  mov  bx, ADY
+  sub  Err, bx
+  mov  bx, SX
+  add  X1, bx
+@nox:
+  cmp  ax, ADX
+  jge  @noy
+  mov  bx, ADX
+  add  Err, bx
+  mov  bx, SY
+  add  Y1, bx
+@noy:
+  jmp  @loop
+@done:
+end;
+{$ELSE}
+PROCEDURE AliasLine(X1, Y1, X2, Y2 : Integer; Color : Byte);
+VAR
+  DX, DY, SX, SY, Err, E2 : Integer;
 BEGIN
   DX := Abs(X2 - X1);  DY := Abs(Y2 - Y1);
-  if X1 < X2 then SX :=  1 else SX := -1;
-  if Y1 < Y2 then SY :=  1 else SY := -1;
+  if X1 < X2 then SX := 1 else SX := -1;
+  if Y1 < Y2 then SY := 1 else SY := -1;
   Err := DX - DY;
-  { P1: DivB = min(DX,DY) is LOOP-INVARIANT -- hoist out of REPEAT }
-  if DX >= DY then begin DivB := DY; if DivB = 0 then DivB := 1; end
-  else              begin DivB := DX; if DivB = 0 then DivB := 1; end;
-  CegOldColor := C_BG;         { background is always black }
-  CegNewColor := Color;
-{$IFDEF HARDWARE}
-  LastY := -1;
+  while True do
+  begin
+    BufPixel(X1, Y1, Color);
+    if (X1 = X2) and (Y1 = Y2) then Exit;
+    E2 := 2 * Err;
+    if E2 > -DY then begin Err := Err - DY;  X1 := X1 + SX; end;
+    if E2 <  DX then begin Err := Err + DX;  Y1 := Y1 + SY; end;
+  end;
+END;
 {$ENDIF}
-  REPEAT
+
+{ ================================================================
+  PutSpan  --  write SpanBuf[0..N-1] to row Y from column X0 on.
+  Hardware: offset and bit computed once, then the bit rotates.
+  ================================================================ }
+VAR
+  SpanBuf : ARRAY[0..SCR_W + 3] OF Byte;
+
 {$IFDEF HARDWARE}
-    if (NOT Ceg) or (Color = 0) then
-      BufPixel(X1, Y1, Color)              { alias mode: solid }
-    else if Y1 <> LastY then
+PROCEDURE PutSpan(X0, Y, N : Integer); assembler;
+asm
+  mov  dx, Y
+  cmp  dx, SCR_H
+  jb   @yok
+  jmp  @done
+@yok:
+  xor  si, si                  { index into SpanBuf }
+  mov  ax, X0
+  or   ax, ax
+  jge  @l0
+  sub  si, ax                  { skip the part left of x = 0 }
+  add  N, ax
+  xor  ax, ax
+  mov  X0, ax
+@l0:
+  mov  bx, X0
+  add  bx, N
+  sub  bx, SCR_W
+  jle  @r0
+  sub  N, bx                   { cut the part right of the screen }
+@r0:
+  cmp  N, 0
+  jg   @go
+  jmp  @done
+@go:
+  mov  di, dx
+  shl  di, 4
+  shl  dx, 6
+  add  di, dx
+  mov  cx, ax
+  shr  ax, 3
+  add  di, ax
+  and  cl, 7
+  mov  ch, $80
+  shr  ch, cl
+  mov  cl, ch
+  not  cl
+@px:
+  mov  dl, byte ptr SpanBuf[si]
+  les  bx, dword ptr BufPlane[0]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+  les  bx, dword ptr BufPlane[4]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+  les  bx, dword ptr BufPlane[8]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+  les  bx, dword ptr BufPlane[12]
+  mov  al, es:[bx+di]
+  and  al, cl
+  shr  dl, 1
+  sbb  ah, ah
+  and  ah, ch
+  or   al, ah
+  mov  es:[bx+di], al
+  inc  si
+  ror  ch, 1
+  ror  cl, 1
+  cmp  ch, $80
+  jne  @nb
+  inc  di
+@nb:
+  dec  N
+  jz   @done
+  jmp  @px
+@done:
+end;
+{$ELSE}
+PROCEDURE PutSpan(X0, Y, N : Integer);
+VAR
+  I : Integer;
+BEGIN
+  for I := 0 to N - 1 do BufPixel(X0 + I, Y, SpanBuf[I]);
+END;
+{$ENDIF}
+
+{ ================================================================
+  AALine  --  anti-aliased line for the measured Mode C chip.
+
+  Coverage: Wu-style tent, every column (shallow line) or row
+  (steep line) gives two pixels with coverage 1-f and f.  The chip
+  can only blend along a scanline, so the pixels are regrouped into
+  one horizontal RUN per scanline, and each run is written as
+
+      x0-2: blend code     pair is (black, black): shows black
+      x0-1: solid colour   follows a code -> hidden (shows black),
+                           only sets the pair's B to the colour
+      x0..: blend codes    black/colour mixed by coverage
+      next: background     a solid after a code is hidden again
+                           (repeats the last, faint, run pixel)
+
+  These are the rules measured with CEGTESTC.  Codes come from
+  CovCode: the thin-line choice that worked in ACADCEG (coverage
+  read as a voltage fraction, Mode C mixes in linear light).  Run
+  ends below CovMin are dropped: the faintest code still shows 1/16
+  of the colour's light, about a third of its voltage.
+
+  Where two runs meet on one scanline (line junctions, crossings)
+  the later line overwrites the earlier one's pixels: the chip can
+  only hold one colour pair at a time.
+  ================================================================ }
+CONST
+  COV_BIAS = 1024;           { keeps fixed-point coordinates positive }
+  CovMin   = 42;             { of 255 }
+VAR
+  LnYI  : ARRAY[0..SCR_W] OF Integer;
+  LnCF  : ARRAY[0..SCR_W] OF Byte;
+  RunCv : ARRAY[0..SCR_W + 1] OF Byte;
+  CovCode : ARRAY[0..255] OF Byte;
+
+PROCEDURE BuildCovCode;
+VAR
+  I, K : Integer;
+  L : Double;
+BEGIN
+  for I := 0 to 255 do
+  begin
+    if I = 0 then L := 0.0
+    else L := Exp(2.5 * Ln(I / 255.0));     { light share wanted }
+    { code 8+K shows (15-2K)/16 of B (the line colour) in light }
+    K := Round(((1.0 - L) * 16.0 - 1.0) / 2.0);
+    if K < 0 then K := 0;
+    if K > 7 then K := 7;
+    CovCode[I] := 8 + K;
+  end;
+END;
+
+PROCEDURE EmitRun(Y, X0, N : Integer; Color : Byte);
+VAR
+  F, L, I : Integer;
+BEGIN
+  F := 0;  L := N - 1;
+  while (F <= L) and (RunCv[F] < CovMin) do Inc(F);
+  while (L >= F) and (RunCv[L] < CovMin) do Dec(L);
+  if F > L then Exit;
+  SpanBuf[0] := 8;
+  SpanBuf[1] := Color;
+  for I := F to L do SpanBuf[I - F + 2] := CovCode[RunCv[I]];
+  PutSpan(X0 + F - 2, Y, L - F + 3);
+END;
+
+PROCEDURE AALine(X1, Y1, X2, Y2 : Integer; Color : Byte);
+VAR
+  DX, DY, N, K, R, KS, KE, T : Integer;
+  G, P : LongInt;
+  PW : ARRAY[0..1] OF Word ABSOLUTE P;   { PW[1] = integer part }
+BEGIN
+  DX := Abs(X2 - X1);  DY := Abs(Y2 - Y1);
+  if DX >= DY then
+  begin
+    { shallow: one column after the other, left to right }
+    if X1 > X2 then
     begin
-      { New scanline: one solid fg pixel seeds the chip's Color B }
-      BufPixel(X1, Y1, Color);
-      if DY > DX then BufPixel(X1 + SX, Y1, Color);  { raytest4 fix }
-      LastY := Y1;
+      T := X1; X1 := X2; X2 := T;  T := Y1; Y1 := Y2; Y2 := T;
+    end;
+    N := X2 - X1;
+    if N = 0 then
+    begin
+      RunCv[0] := 255;
+      EmitRun(Y1, X1, 1, Color);
+      Exit;
+    end;
+    G := (LongInt(Y2 - Y1) * 65536) DIV N;
+    P := LongInt(Y1 + COV_BIAS) * 65536;
+    for K := 0 to N do
+    begin
+      LnYI[K] := Integer(PW[1]) - COV_BIAS;
+      LnCF[K] := Hi(PW[0]);
+      P := P + G;
+    end;
+    { regroup into scanline runs: row R takes the columns whose
+      upper pixel is R (coverage 1-f) or R-1 (lower pixel, f) }
+    KS := 0;  KE := 0;
+    if LnYI[N] >= LnYI[0] then
+    begin
+      for R := LnYI[0] to LnYI[N] + 1 do
+      begin
+        while (KS <= N) and (LnYI[KS] < R - 1) do Inc(KS);
+        while (KE < N) and (LnYI[KE + 1] <= R) do Inc(KE);
+        for K := KS to KE do
+          if LnYI[K] = R then RunCv[K - KS] := 255 - LnCF[K]
+          else RunCv[K - KS] := LnCF[K];
+        EmitRun(R, X1 + KS, KE - KS + 1, Color);
+      end;
     end
     else
     begin
-      { P2: Blend (FDIV) computed HERE only }
-      Blend := Abs(Err) / DivB;
-      if Blend < 0.12 then
-        BufPixel(X1, Y1, Color)
-      else
+      for R := LnYI[0] + 1 downto LnYI[N] do
       begin
-        if Blend > 1.0 then Blend := 1.0;
-        { IIT 3C87: FDIV+FMUL+FRNDINT ~20 cycles }
-        BlendCode := 15 - Round(Blend * 7.0);
-        BufPixel(X1, Y1, BlendCode);
+        while (KS <= N) and (LnYI[KS] > R) do Inc(KS);
+        while (KE < N) and (LnYI[KE + 1] >= R - 1) do Inc(KE);
+        for K := KS to KE do
+          if LnYI[K] = R then RunCv[K - KS] := 255 - LnCF[K]
+          else RunCv[K - KS] := LnCF[K];
+        EmitRun(R, X1 + KS, KE - KS + 1, Color);
       end;
     end;
-{$ELSE}
-    if (NOT Ceg) or (Color = 0) then
-      PutPixel(X1, Y1, Color)
-    else
+  end
+  else
+  begin
+    { steep: one row after the other, 2-pixel run per row }
+    if Y1 > Y2 then
     begin
-      Blend := Abs(Err) / DivB;
-      if Blend < 0.12 then PutPixel(X1, Y1, Color)
-      else CegBlendPixel(X1, Y1, 1.0 - Blend);
+      T := X1; X1 := X2; X2 := T;  T := Y1; Y1 := Y2; Y2 := T;
     end;
-{$ENDIF}
-    if NOT ((X1 = X2) and (Y1 = Y2)) then
+    N := Y2 - Y1;
+    G := (LongInt(X2 - X1) * 65536) DIV N;
+    P := LongInt(X1 + COV_BIAS) * 65536;
+    for K := 0 to N do
     begin
-      E2 := 2 * Err;
-      if E2 > -DY then begin Err := Err - DY;  X1 := X1 + SX; end;
-      if E2 <  DX then begin Err := Err + DX;  Y1 := Y1 + SY; end;
+      RunCv[1] := Hi(PW[0]);
+      RunCv[0] := 255 - RunCv[1];
+      EmitRun(Y1 + K, Integer(PW[1]) - COV_BIAS, 2, Color);
+      P := P + G;
     end;
-  UNTIL (X1 = X2) and (Y1 = Y2);
+  end;
+END;
+
+PROCEDURE BufLine(X1, Y1, X2, Y2 : Integer; Color : Byte; Ceg : Boolean);
+BEGIN
+  if Ceg then AALine(X1, Y1, X2, Y2, Color)
+  else AliasLine(X1, Y1, X2, Y2, Color);
 END;
 
 { ================================================================
@@ -491,6 +930,267 @@ BEGIN
 END;
 
 { ================================================================
+  Float transform: base vertices, matrix, 387 and F4X4 paths
+  ================================================================ }
+PROCEDURE BuildBase;
+VAR
+  i, j, k : Integer;
+  a       : Double;
+BEGIN
+  for i := 0 to NL do
+    for j := 0 to NM - 1 do
+    begin
+      a := j * (2.0 * Pi / NM);
+      k := (i * NM + j) * 4;
+      BaseV[k]     := RING_R[i] * Cos(a);
+      BaseV[k + 1] := RING_Y[i];
+      BaseV[k + 2] := RING_R[i] * Sin(a);
+      BaseV[k + 3] := 1.0;
+    end;
+END;
+
+{ Spin, tilt and lean of one point -- the same steps as ComputeVerts }
+PROCEDURE XformPt(c, s, x, y, z : Double; VAR ox, oy, oz : Double);
+VAR
+  x1, z1, ym : Double;
+BEGIN
+  x1 := c * x - s * z;                       { spin }
+  z1 := s * x + c * z;
+  ym := (TILT_COS / FP_ONE) * y - (TILT_SIN / FP_ONE) * z1;   { tilt }
+  oz := (TILT_SIN / FP_ONE) * y + (TILT_COS / FP_ONE) * z1;
+  ox := (LEAN_COS / FP_ONE) * x1 + (LEAN_SIN / FP_ONE) * ym;  { lean }
+  oy := (LEAN_COS / FP_ONE) * ym - (LEAN_SIN / FP_ONE) * x1;
+END;
+
+{ Column k of the matrix = the transformed unit vector e_k }
+PROCEDURE BuildMat(Phase : Word);
+VAR
+  c, s, p, ox, oy, oz : Double;
+  k : Integer;
+BEGIN
+  p := Phase * (2.0 * Pi / 65536.0);
+  c := Cos(p);  s := Sin(p);
+  for k := 0 to 2 do
+  begin
+    if k = 0 then XformPt(c, s, 1, 0, 0, ox, oy, oz)
+    else if k = 1 then XformPt(c, s, 0, 1, 0, ox, oy, oz)
+    else XformPt(c, s, 0, 0, 1, ox, oy, oz);
+    Mat[k] := ox;  Mat[4 + k] := oy;  Mat[8 + k] := oz;  Mat[12 + k] := 0;
+  end;
+  Mat[3] := 0;  Mat[7] := 0;  Mat[11] := 0;  Mat[15] := 1;
+END;
+
+{$IFDEF HARDWARE}
+{ 387 path: 3 rows, w = 1 so column 3 is an add }
+PROCEDURE Xform387; assembler;
+asm
+  mov  si, offset BaseV
+  xor  bx, bx
+  mov  cx, NV
+@lp:
+  fld  qword ptr [si]
+  fmul qword ptr Mat[0]
+  fld  qword ptr [si+8]
+  fmul qword ptr Mat[8]
+  faddp st(1), st
+  fld  qword ptr [si+16]
+  fmul qword ptr Mat[16]
+  faddp st(1), st
+  fadd qword ptr Mat[24]
+  fistp word ptr VXO[bx]
+  fld  qword ptr [si]
+  fmul qword ptr Mat[32]
+  fld  qword ptr [si+8]
+  fmul qword ptr Mat[40]
+  faddp st(1), st
+  fld  qword ptr [si+16]
+  fmul qword ptr Mat[48]
+  faddp st(1), st
+  fadd qword ptr Mat[56]
+  fistp word ptr VYO[bx]
+  fld  qword ptr [si]
+  fmul qword ptr Mat[64]
+  fld  qword ptr [si+8]
+  fmul qword ptr Mat[72]
+  faddp st(1), st
+  fld  qword ptr [si+16]
+  fmul qword ptr Mat[80]
+  faddp st(1), st
+  fadd qword ptr Mat[88]
+  fistp word ptr VZO[bx]
+  add  si, 32
+  add  bx, 2
+  dec  cx
+  jz   @done
+  jmp  @lp                      { body is longer than a short jump }
+@done:
+  wait
+end;
+
+{ Matrix into banks 1 and 2 exactly as the data sheet's _F4X4 }
+PROCEDURE LoadMatIIT; assembler;
+asm
+  fnstcw SavCW
+  wait
+  fninit
+  wait
+  db   $DB, $EB                 { FSBP1 }
+  fld  qword ptr Mat[$10]
+  fld  qword ptr Mat[$30]
+  fld  qword ptr Mat[$50]
+  fld  qword ptr Mat[$70]
+  fld  qword ptr Mat[$18]
+  fld  qword ptr Mat[$38]
+  fld  qword ptr Mat[$58]
+  fld  qword ptr Mat[$78]
+  wait
+  fninit
+  wait
+  db   $DB, $EA                 { FSBP2 }
+  fld  qword ptr Mat[$00]
+  fld  qword ptr Mat[$20]
+  fld  qword ptr Mat[$40]
+  fld  qword ptr Mat[$60]
+  fld  qword ptr Mat[$08]
+  fld  qword ptr Mat[$28]
+  fld  qword ptr Mat[$48]
+  fld  qword ptr Mat[$68]
+  wait
+  fninit
+  wait
+  db   $DB, $E8                 { FSBP0 }
+  fldcw SavCW
+end;
+
+{ Stream all vertices through bank 0 }
+PROCEDURE XformIIT; assembler;
+asm
+  mov  si, offset BaseV
+  xor  bx, bx
+  mov  cx, NV
+@lp:
+  fld  qword ptr [si+24]        { W }
+  fld  qword ptr [si+16]        { Z }
+  fld  qword ptr [si+8]         { Y }
+  fld  qword ptr [si]           { X = ST0 }
+  wait
+  db   $DB, $F1                 { F4X4 }
+  wait
+  fistp word ptr VXO[bx]
+  fistp word ptr VYO[bx]
+  fistp word ptr VZO[bx]
+  fstp st(0)                    { Wn }
+  add  si, 32
+  add  bx, 2
+  loop @lp
+  wait
+end;
+
+{ Data sheet test: 1.0 in every register, F4X4 must give 4.0 }
+FUNCTION IITDetect : Boolean;
+VAR
+  R : Integer;
+BEGIN
+  R := 0;
+  if Test8087 = 3 then
+  asm
+    fnstcw SavCW
+    wait
+    fninit
+    wait
+    db   $DB, $EB               { FSBP1 }
+    fld1; fld1; fld1; fld1; fld1; fld1; fld1; fld1
+    wait
+    fninit
+    wait
+    db   $DB, $EA               { FSBP2 }
+    fld1; fld1; fld1; fld1; fld1; fld1; fld1; fld1
+    wait
+    fninit
+    wait
+    db   $DB, $E8               { FSBP0 }
+    fld1; fld1; fld1; fld1
+    wait
+    db   $DB, $F1               { F4X4 }
+    wait
+    fistp word ptr R
+    wait
+    fninit
+    fldcw SavCW
+  end;
+  IITDetect := R = 4;
+END;
+{$ELSE}
+PROCEDURE Xform387;
+VAR
+  k, n : Integer;
+  x, y, z : Double;
+BEGIN
+  for n := 0 to NV - 1 do
+  begin
+    k := n * 4;
+    x := BaseV[k];  y := BaseV[k + 1];  z := BaseV[k + 2];
+    VXO[n] := Round(x * Mat[0] + y * Mat[1] + z * Mat[2] + Mat[3]);
+    VYO[n] := Round(x * Mat[4] + y * Mat[5] + z * Mat[6] + Mat[7]);
+    VZO[n] := Round(x * Mat[8] + y * Mat[9] + z * Mat[10] + Mat[11]);
+  end;
+END;
+
+PROCEDURE LoadMatIIT;
+BEGIN
+END;
+
+{ Preview: F4X4 emulated -- full 4x4 incl. the w row }
+PROCEDURE XformIIT;
+VAR
+  k, n : Integer;
+  v : ARRAY[0..3] OF Double;
+BEGIN
+  for n := 0 to NV - 1 do
+  begin
+    k := n * 4;
+    v[0] := BaseV[k];  v[1] := BaseV[k + 1];
+    v[2] := BaseV[k + 2];  v[3] := BaseV[k + 3];
+    VXO[n] := Round(v[0]*Mat[0] + v[1]*Mat[1] + v[2]*Mat[2] + v[3]*Mat[3]);
+    VYO[n] := Round(v[0]*Mat[4] + v[1]*Mat[5] + v[2]*Mat[6] + v[3]*Mat[7]);
+    VZO[n] := Round(v[0]*Mat[8] + v[1]*Mat[9] + v[2]*Mat[10] + v[3]*Mat[11]);
+  end;
+END;
+
+FUNCTION IITDetect : Boolean;
+BEGIN
+  IITDetect := True;            { emulated in the preview }
+END;
+{$ENDIF}
+
+PROCEDURE ComputeFrame(Phase : Word);
+BEGIN
+  case XMode of
+    0: ComputeVerts(Phase, VXO, VYO, VZO);
+    1: begin BuildMat(Phase); Xform387; end;
+    2: begin BuildMat(Phase); LoadMatIIT; XformIIT; end;
+  end;
+END;
+
+FUNCTION XName(M : Integer) : String;
+BEGIN
+  case M of
+    0: XName := 'Q14';
+    1: XName := '387';
+  else XName := 'F4X4';
+  end;
+END;
+
+FUNCTION NowTicks : LongInt;
+BEGIN
+{$IFDEF HARDWARE}
+  NowTicks := MemL[$40:$6C];          { 18.2 Hz BIOS tick }
+{$ELSE}
+  NowTicks := LongInt(GetTickCount64);    { ms }
+{$ENDIF}
+END;
+
+{ ================================================================
   CheckerCol  --  (i+j) parity -> C_RED or C_WHITE.
   Colour is FIXED per mesh cell (painted on the surface) and
   rotates WITH the ball as ComputeVerts slides the meridians.
@@ -554,7 +1254,7 @@ PROCEDURE DrawFloor(BX, BY : Integer; Draw : Boolean);
 VAR
   ShadowW, ShadowH, Height : Integer;
 BEGIN
-  if Draw then SetColor(C_WHITE) else SetColor(C_BG);
+  if Draw then SetColor(PalCol(C_WHITE)) else SetColor(PalCol(C_BG));
   Line(0, FLOOR_Y, SCR_W - 1, FLOOR_Y);
 
   Height  := FLOOR_Y - BY;
@@ -565,7 +1265,7 @@ BEGIN
   ShadowH := ShadowW DIV 5 + 1;
   if ShadowH > 25 then ShadowH := 25;   { keep above label row }
 
-  if Draw then SetColor(C_SHADOW) else SetColor(C_BG);
+  if Draw then SetColor(PalCol(C_SHADOW)) else SetColor(PalCol(C_BG));
   Ellipse(BX, FLOOR_Y + ShadowH, 0, 359, ShadowW, ShadowH);
 END;
 
@@ -573,24 +1273,31 @@ END;
   StatusText
   ================================================================ }
 PROCEDURE StatusText;
+VAR
+  S : String;
 BEGIN
   SetCegMode(NO_CEG);
-  SetFillStyle(SolidFill, C_BG);
+  SetFillStyle(SolidFill, PalCol(C_BG));
   Bar(0, LABEL_Y, SCR_W - 1, SCR_H - 1);
   SetTextStyle(DefaultFont, HorizDir, 1);
   SetTextJustify(CenterText, TopText);
   if CegOn then
   begin
-    SetColor(3);
-    OutTextXY(SCR_W DIV 2, LABEL_Y + 2, 'CEG ANTI-ALIAS ON');
+    SetColor(PalCol(3));
+    S := 'CEG ON';
   end
   else
   begin
-    SetColor(6);
-    OutTextXY(SCR_W DIV 2, LABEL_Y + 2, 'CEG ANTI-ALIAS OFF');
+    SetColor(PalCol(6));
+    S := 'CEG OFF';
   end;
-  SetColor(C_WHITE);
-  OutTextXY(SCR_W DIV 2, LABEL_Y + 12, 'A=toggle  SPACE=jump  +/-=speed  R=reverse  ESC=quit');
+  if BenchStr <> '' then S := S + ' ' + XName(XMode) + ' | ' + BenchStr
+  else S := S + '   XFORM ' + XName(XMode);
+  OutTextXY(SCR_W DIV 2, LABEL_Y + 2, S);
+  SetColor(PalCol(C_WHITE));
+  OutTextXY(SCR_W DIV 2, LABEL_Y + 12, 'A=CEG F=xform T=bench SPACE=jump +/-=speed R=reverse ESC=quit');
+  { StatusText switched CEG off for the text: switch it back }
+  if CegOn then SetCegMode(CEG_C);
 END;
 
 { ================================================================
@@ -599,7 +1306,6 @@ END;
   Bottom clipped to FLOOR_Y-1: the ball's bottom pole row (= the
   white floor line at bounce) is BGI territory, never copied.
   ================================================================ }
-{$IFDEF HARDWARE}
 PROCEDURE BallRect(BX, BY : Integer;
                    VAR X1, Y1, X2, Y2 : Integer);
 BEGIN
@@ -608,21 +1314,145 @@ BEGIN
   Y1 := BY - R_PIX - 6;  if Y1 < 0          then Y1 := 0;
   Y2 := BY + R_PIX + 6;  if Y2 > FLOOR_Y-1  then Y2 := FLOOR_Y-1;
 END;
+
+{ ================================================================
+  Benchmark: us per run of each job.  Jobs 0-2 = the three vertex
+  transforms (whole frame: matrix + 96 vertices), 3 = matrix set-up
+  alone (shared by 387 and F4X4), 4/5 = clear + draw the ball into
+  the RAM planes with / without CEG, 6 = copy the ball rect to VRAM
+  (graphics mode only).
+  ================================================================ }
+FUNCTION TimeJob(Job : Integer) : LongInt;
+VAR
+  n, t0, t : LongInt;
+  X1, Y1, X2, Y2 : Integer;
+BEGIN
+  BallRect(BallX, BallY, X1, Y1, X2, Y2);
+  t0 := NowTicks;
+  repeat until NowTicks <> t0;
+  t0 := NowTicks;
+  n := 0;
+  repeat
+    case Job of
+      0..2: begin XMode := Job; ComputeFrame(Word(n * 977)); end;
+      3:    BuildMat(Word(n * 977));
+      4, 5: begin
+              ClearDirtyRect(X1, Y1, X2, Y2);
+              DrawSphereEdges(BallX, BallY, VXO, VYO, VZO, Job = 4);
+            end;
+      6:    CopyDirtyRect(X1, Y1, X2, Y2);
+    end;
+    Inc(n);
+    t := NowTicks - t0;
+{$IFDEF HARDWARE}
+  until t >= 18;
+  TimeJob := (t * 54925) DIV n;
+{$ELSE}
+  until t >= 1000;
+  TimeJob := (t * 1000) DIV n;
 {$ENDIF}
+END;
+
+{ us -> 'ms.d' }
+FUNCTION MsStr(Us : LongInt) : String;
+VAR
+  A, B : String[8];
+BEGIN
+  Str(Us DIV 1000, A);
+  Str((Us MOD 1000) DIV 100, B);
+  MsStr := A + '.' + B;
+END;
+
+PROCEDURE RunBench(Gfx : Boolean);
+VAR
+  m, k, Save : Integer;
+  TX, TY, TZ : TVerts;
+  S : String[12];
+BEGIN
+  Save := XMode;
+  for m := 0 to 6 do BenchUs[m] := -1;
+  for m := 0 to 2 do
+    if (m < 2) or HasIIT then BenchUs[m] := TimeJob(m);
+  BenchUs[3] := TimeJob(3);
+  XMode := Save;
+  ComputeFrame(SpinPhase);
+  BenchUs[4] := TimeJob(4);
+  BenchUs[5] := TimeJob(5);
+  if Gfx then BenchUs[6] := TimeJob(6)
+{$IFDEF HARDWARE}
+  else
+  begin
+    { text-mode benchmark: borrow mode 12h for the copy timing }
+    SetVideoMode($12);
+    BenchUs[6] := TimeJob(6);
+    SetVideoMode($03);
+  end
+{$ENDIF}
+  ;
+  BenchDiff := -1;
+  if HasIIT then
+  begin
+    XMode := 1;  ComputeFrame(12345);
+    TX := VXO;  TY := VYO;  TZ := VZO;
+    XMode := 2;  ComputeFrame(12345);
+    BenchDiff := 0;
+    for k := 0 to NV - 1 do
+    begin
+      if Abs(TX[k] - VXO[k]) > BenchDiff then BenchDiff := Abs(TX[k] - VXO[k]);
+      if Abs(TY[k] - VYO[k]) > BenchDiff then BenchDiff := Abs(TY[k] - VYO[k]);
+      if Abs(TZ[k] - VZO[k]) > BenchDiff then BenchDiff := Abs(TZ[k] - VZO[k]);
+    end;
+  end;
+  XMode := Save;
+  ComputeFrame(SpinPhase);
+  { status line, in ms }
+  BenchStr := 'ms';
+  for m := 0 to 2 do
+    if BenchUs[m] >= 0 then BenchStr := BenchStr + ' ' + XName(m) + ' ' + MsStr(BenchUs[m]);
+  BenchStr := BenchStr + ' mat ' + MsStr(BenchUs[3]);
+  if BenchUs[4] >= 0 then BenchStr := BenchStr + ' draw ' + MsStr(BenchUs[4]);
+  if BenchUs[6] >= 0 then BenchStr := BenchStr + ' copy ' + MsStr(BenchUs[6]);
+  if BenchDiff >= 0 then
+  begin
+    Str(BenchDiff, S);
+    BenchStr := BenchStr + ' d' + S;
+  end;
+END;
+
+PROCEDURE WriteBench;
+VAR
+  F : Text;
+  m : Integer;
+BEGIN
+  Assign(F, 'WIRE3D.BEN');
+  Rewrite(F);
+  WriteLn(F, 'WIRE3D, us per frame (', NV, ' vertices, ball at rest position)');
+  if HasIIT then WriteLn(F, 'IIT 3C87 F4X4 test: passed')
+  else WriteLn(F, 'IIT 3C87 F4X4 test: not passed or skipped');
+  for m := 0 to 2 do
+    if BenchUs[m] >= 0 then
+      WriteLn(F, 'transform ', XName(m):5, BenchUs[m]:8);
+  WriteLn(F, 'matrix set-up alone (in 387 and F4X4) ', BenchUs[3]:8);
+  if BenchUs[4] >= 0 then WriteLn(F, 'clear+draw ball into RAM, CEG   ', BenchUs[4]:8);
+  if BenchUs[5] >= 0 then WriteLn(F, 'clear+draw ball into RAM, alias ', BenchUs[5]:8);
+  if BenchUs[6] >= 0 then WriteLn(F, 'copy ball rect to VRAM          ', BenchUs[6]:8);
+  if BenchDiff >= 0 then
+    WriteLn(F, 'max difference 387 vs F4X4: ', BenchDiff, ' px');
+  Close(F);
+END;
 
 { ================================================================
   Animate
   ================================================================ }
 PROCEDURE Animate;
-{$IFDEF HARDWARE}
 VAR
   UX1, UY1, UX2, UY2 : Integer;
   TX1, TY1, TX2, TY2 : Integer;
-{$ENDIF}
 BEGIN
   REPEAT
     { ── Physics ── }
-    VY    := VY + GRAVITY;
+    if Still then begin VX := 0; VY := 0; end
+    else VY := VY + GRAVITY;
     BallX := BallX + VX;
     BallY := BallY + VY;
 
@@ -640,13 +1470,12 @@ BEGIN
     end;
 
     { ── Advance spin ── }
-    SpinPhase := Word(SpinPhase + SPIN_DELTA);
+    if not Still then SpinPhase := Word(SpinPhase + SPIN_DELTA);
     { Word cast: 65536 counts = full turn, wraps naturally }
 
     { ── Vertex tables ── }
-    ComputeVerts(SpinPhase, VXO, VYO, VZO);
+    ComputeFrame(SpinPhase);
 
-{$IFDEF HARDWARE}
     { ── Union dirty rect: old ∪ new ball ── }
     BallRect(PrevBX, PrevBY, UX1, UY1, UX2, UY2);
     BallRect(BallX,  BallY,  TX1, TY1, TX2, TY2);
@@ -664,27 +1493,13 @@ BEGIN
     DrawFloor(BallX,  BallY,  TRUE);
 
     { 3. Atomic visible update }
+{$IFDEF HARDWARE}
     WaitVSync;
+{$ENDIF}
     CopyDirtyRect(UX1, UY1, UX2, UY2);
 
     PrevBX := BallX;
     PrevBY := BallY;
-
-{$ELSE}
-    { ── FPC/Linux: clear bounding box then draw ── }
-    SetCegMode(NO_CEG);
-    SetFillStyle(SolidFill, C_BG);
-    Bar(PrevBX - R_PIX - 4, PrevBY - R_PIX - 4,
-        PrevBX + R_PIX + 4, FLOOR_Y + 38);
-    DrawFloor(BallX, BallY, TRUE);
-
-    SetCegMode(NO_CEG);
-    if CegOn then SetCegMode(CEG_C);
-    DrawSphereEdges(BallX, BallY, VXO, VYO, VZO, CegOn);
-
-    PrevBX := BallX;
-    PrevBY := BallY;
-{$ENDIF}
 
     { ── Keys ── }
     if KeyPressed then
@@ -693,7 +1508,6 @@ BEGIN
       case Ch of
         'a','A': begin
                    CegOn := NOT CegOn;
-{$IFDEF HARDWARE}
                    { Chip mode must match: blend codes 8..15 are
                      interpreted by the chip only in CEG_C mode }
                    if CegOn then
@@ -710,9 +1524,18 @@ BEGIN
                    BallRect(PrevBX, PrevBY, UX1, UY1, UX2, UY2);
                    ClearDirtyRect(UX1, UY1, UX2, UY2);
                    CopyDirtyRect(UX1, UY1, UX2, UY2);
-{$ENDIF}
                    StatusText;
                  end;
+        'f','F': begin
+                   XMode := (XMode + 1) MOD 3;
+                   if (XMode = 2) and not HasIIT then XMode := 0;
+                   StatusText;
+                 end;
+        't','T': begin
+                   RunBench(True);
+                   StatusText;
+                 end;
+        '+','=': begin if Abs(VX) < 15 then if VX >= 0 then VX := VX + 2 else VX := VX - 2; end;
         ' ':     VY := -INIT_VY;    { SPACE: jump again (rest or mid-air) }
         '-':     begin if Abs(VX) > 2  then if VX >= 0 then VX := VX - 2 else VX := VX + 2; end;
         'r','R': VX := -VX;
@@ -728,7 +1551,6 @@ END;
 { ================================================================
   Back buffer alloc / free (hardware path)
   ================================================================ }
-{$IFDEF HARDWARE}
 PROCEDURE AllocBuffers;
 VAR p : Integer;
 BEGIN
@@ -748,14 +1570,58 @@ BEGIN
     BufPlane[p] := NIL;
   end;
 END;
-{$ENDIF}
 
 { ================================================================
   Main
   ================================================================ }
+VAR
+  ArgI : Integer;
+  ArgS : String;
+  NoIIT, BenchOnly, StartAlias, DumpOnly : Boolean;
+  DumpF : File;
+  DP : Integer;
 BEGIN
   GraphDriver := VGA;
   GraphMode   := VGAHi;
+
+  NoIIT := False;  BenchOnly := False;  StartAlias := False;  Still := False;  DumpOnly := False;
+  for ArgI := 1 to ParamCount do
+  begin
+    ArgS := ParamStr(ArgI);
+    if (ArgS = 'N') or (ArgS = 'n') then NoIIT := True;
+    if (ArgS = 'B') or (ArgS = 'b') then BenchOnly := True;
+    if (ArgS = 'A') or (ArgS = 'a') then StartAlias := True;
+    if (ArgS = 'S') or (ArgS = 's') then Still := True;
+    if (ArgS = 'D') or (ArgS = 'd') then DumpOnly := True;
+  end;
+  BuildBase;
+  BuildCovCode;
+  CmcWidth := SCR_W;
+  BenchStr := '';
+  if NoIIT then HasIIT := False else HasIIT := IITDetect;
+  if HasIIT then XMode := 2 else XMode := 1;
+  if DumpOnly then
+  begin
+    { one still frame into the plane buffers -> WIRE3D.VRM, quit }
+    AllocBuffers;
+    ComputeFrame(0);
+    DrawSphereEdges(WALL_L + 60, FLOOR_Y - R_PIX, VXO, VYO, VZO, not StartAlias);
+    Assign(DumpF, 'WIRE3D.VRM');
+    Rewrite(DumpF, 1);
+    for DP := 0 to 3 do BlockWrite(DumpF, BufPlane[DP]^, PLANE_BYTES);
+    Close(DumpF);
+    Halt(0);
+  end;
+  if BenchOnly then
+  begin
+    BallX := WALL_L + 60;
+    BallY := FLOOR_Y - R_PIX;
+    AllocBuffers;
+    RunBench(False);
+    WriteBench;
+    WriteLn('WIRE3D bench: ', BenchStr);
+    Halt(0);
+  end;
 
 {$IFDEF HARDWARE}
   InitGraph(GraphDriver, GraphMode, BGIPath);
@@ -763,13 +1629,17 @@ BEGIN
   if GrErr <> grOk then begin InitGraph(GraphDriver, GraphMode, ''); GrErr := GraphResult; end;
   if GrErr <> grOk then begin WriteLn('BGI init failed, err=', GrErr); Halt(1); end;
   SetVgaPalette;
-  AllocBuffers;
+  CmcIdentityAttr;            { pixel value n -> DAC entry n, as measured }
 {$ELSE}
-  WindowTitle := 'WIRE3D -- Amiga Boing Ball -- CEG Anti-Aliasing';
+  WindowTitle := 'WIRE3D -- Amiga Boing Ball -- CEG Mode C (chip model)';
+  GraphDriver := VESA;
+  GraphMode := m640x480x16m;
   InitGraph(GraphDriver, GraphMode, '');
+  CegEnsurePalInit;
 {$ENDIF}
+  AllocBuffers;
 
-  CegOn  := TRUE;
+  CegOn  := not StartAlias;
   Ch     := #0;
 
   { Start at floor level with upward kick }
@@ -779,22 +1649,22 @@ BEGIN
   VY     := INIT_VY;
   SpinPhase := 0;
 
-  ComputeVerts(SpinPhase, VXO, VYO, VZO);
+  ComputeFrame(SpinPhase);
   PrevBX := BallX;
   PrevBY := BallY;
 
   SetCegMode(NO_CEG);
-  SetFillStyle(SolidFill, C_BG);
+  SetFillStyle(SolidFill, PalCol(C_BG));
   Bar(0, 0, SCR_W - 1, SCR_H - 1);
   DrawFloor(BallX, BallY, TRUE);
   StatusText;
 
-  SetCegMode(CEG_C);   { matches CegOn = TRUE }
+  if CegOn then SetCegMode(CEG_C);
   Animate;
 
   SetCegMode(NO_CEG);
-{$IFDEF HARDWARE}
   FreeBuffers;
+{$IFDEF HARDWARE}
   SetVideoMode($03);
 {$ELSE}
   CloseGraph;
