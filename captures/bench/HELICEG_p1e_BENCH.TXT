@@ -1,0 +1,12 @@
+HELICEG p1e bench, no retrace wait, autopilot
+forward +1 px, heli      ms/frame: 8.65  (S = 400)
+return -2 px, heli       ms/frame: 11.56  (S = 20)
+camera still, heli       ms/frame: 4.94
+full window load         ms      : 131.82
+return -2 px, cumulative parts (ms/frame):
+  stream columns         0.58
+  + ComputeFix           4.34
+  + PutFix               6.65
+  + compose + patch      8.67
+  + blit                 10.98
+one frame at 70 Hz: 14.29 ms

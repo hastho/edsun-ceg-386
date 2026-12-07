@@ -55,6 +55,18 @@ guess (Mode D model) -- only the real screen answers the questions.
 A phone photo of pages 1 and 2 helps if the capture device does not
 handle 800x600.
 
+HELICEG (heli-rescue port, phase 1, Mode 15, Mode X 320x200)
+------------------------------------------------------------
+Port of heli-rescue (GPL v2).  Phase 1: the 1600 px level with base,
+helipad, trees, hills and mountains, hardware scrolling in both
+directions with heli-rescue's camera rules, landing on the terrain,
+four themes (summer, autumn, winter, volcanic) as palette swaps.
+Keys: arrows or W A S D fly (autopilot after 5 s), R return mode,
+T theme, F left-edge fix, Space pause, Esc.
+Args: V verify (HELICEG.VRM), B benchmark (HELICEG.BEN), R re-render.
+Build: in GO.BAT.  Run: CAPHC1.BAT.  The first start computes the
+level (1 to 2 minutes) and saves it to HELICEG.LND.
+
 HELIT (helicopter over hardware scrolling, Mode 15, Mode X 320x200)
 -------------------------------------------------------------------
 SCROLLT's landscape at 1 px per frame with a 24x12 helicopter.  Each

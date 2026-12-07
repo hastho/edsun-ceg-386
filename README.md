@@ -438,6 +438,31 @@ frame shows two solids of the new pair) and the helicopter row by row.
 
 ---
 
+### HELICEG — porting heli-rescue (phase 1)
+
+`HELICEG.PAS` (GPL v2) ports the author's game
+[heli-rescue](https://github.com/hastho/heli-rescue) to the 386 with CEG.
+Phase 1 is the level and the camera:
+
+- a 1600 × 184 px level built from heli-rescue's 27 terrain points, with base,
+  helipad, trees, hills and mountains, all as smooth CEG gradients; encoded
+  once and cached in `HELICEG.LND` (294,400 bytes);
+- hardware scrolling in both directions with heli-rescue's camera rules (1 px
+  per frame forward, 2 px in return mode, stop when landed, backtrack zone);
+- four themes (summer, autumn, winter, volcanic) as pure palette swaps of the
+  same encoded level.
+
+Scrolling left adds a step the scroll tests never needed: the old left-edge
+pair is still on screen and must get its original bytes back, and only after
+the retrace (restoring it during the display left black streaks at the lower
+left).  Each row tracks the colour pair of the run at the left edge
+incrementally (assembler).  Preview arg `T` walks the camera over the whole
+level and back at 1, 2 and 3 px steps: 0 wrong pixels at x = 2..318.
+
+On the 386 (`HELICEG B`, p1e): 8.65 ms per frame forward, 11.56 ms in return
+mode, 4.94 ms with the camera still, against 14.29 ms per 70 Hz frame.  70 fps
+forward, 64–70 fps in return mode.  Captures: `captures/HELICEG_p1d_*`.
+
 ## Building for DOS with Turbo Pascal 5.5 / 6.0
 
 Copy `*.PAS`, `CEGMODE.INC`, and `BIOSGRAF.INC` to the DOS machine, then:

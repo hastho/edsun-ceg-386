@@ -58,3 +58,10 @@ visible window after 500 frames at 2 px): byte-identical to the preview.
 9.89 ms per frame at 1 px (sprite buffer 2.53, VRAM write 2.31), 11.53 at 2 px.
 `vram/HELIT_HW_v2` (`HELIT V`, 500 frames autopilot): byte-identical to DOSBox
 and to the preview with the same landscape file.
+
+`HELICEG_p1d_S/A/W/V.png` (summer, autumn, winter, volcanic) and
+`HELICEG_p1d_R.png` (return mode, still with the black left-edge streaks
+fixed in p1e).  `bench/HELICEG_p1d_BENCH.TXT`, `bench/HELICEG_p1e_BENCH.TXT`
+(`HELICEG B`): return mode 14.16 → 11.56 ms per frame.
+`vram/HELICEG_HW_p1d` (`HELICEG V`, level computed on the 386): differs from
+the preview in 23 bytes at mountain edges (IIT FPU rounding).

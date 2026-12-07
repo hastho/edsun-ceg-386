@@ -1,0 +1,1830 @@
+{===================================================================
+  HELICEG.PAS -- heli-rescue for the 386 with CEG (phase 1)
+
+  A port of heli-rescue (Python/pygame) to a 386DX-25 with the Edsun
+  CEG RAM-DAC in Mode D (Mode 15), Mode X hardware scrolling.
+
+  Phase 1: the level and the camera.
+    - level 1600 x 184 px: heli-rescue's terrain key points (x 0.4,
+      y 0.3), its mountains, hills, trees, base building and helipad,
+      drawn with smooth CEG gradients and encoded once in 32-px blocks
+      (cached in HELICEG.LND, 294,400 bytes)
+    - four themes (summer, autumn, winter, volcanic) as palette swaps
+      of the same encoded level
+    - hardware scrolling in both directions; the left-edge pair is
+      simulated per row from the block start (asm), and the old pair
+      is restored when the camera moves left
+    - camera rules of the original, scaled: +1 px per frame while
+      airborne, 0 when landed, hold in the backtrack zone, -2 px in
+      return mode (key R here; later: all civilians on board)
+    - the helicopter from HELIT, with ground collision and landing
+
+  Keys:  arrows or W A S D fly   R return mode   T theme
+         F left-edge fix   Space pause   Esc quit
+  Args:  B  benchmark (HELICEG.BEN)
+         V  700 frames autopilot (400 forward, 300 return), visible
+            window from VRAM to HELICEG.VRM (preview writes its model)
+         R  re-render the level      N  left-edge fix off
+
+  Copyright (C) 2026  Thomas Hass
+  This program is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License as
+  published by the Free Software Foundation; either version 2 of the
+  License, or (at your option) any later version.  It is distributed
+  WITHOUT ANY WARRANTY; see the GNU General Public License.
+
+  Hardware : 386DX-25 + IIT 3C87, WD90C00 + ADV7146 (Mode 15)
+  Build    : tpc HELICEG.PAS  /  fpc -Mtp -O2 HELICEG.PAS
+===================================================================}
+
+PROGRAM HELICEG;
+
+{$IFDEF FPC}
+  {$DEFINE FRONTLINUX}
+{$ENDIF}
+
+{$IFNDEF FRONTLINUX}
+  {$N+}
+  {$E-}
+  {$M 32768, 0, 655360}
+{$ENDIF}
+
+USES
+  {$IFDEF FRONTLINUX}
+  cthreads,
+  ptccrt,
+  ptcgraph;
+  {$ELSE}
+  Crt,
+  Dos;
+  {$ENDIF}
+
+{$I CEGMODE.INC}
+{$I CEGRASTR.INC}
+
+CONST
+  { ramp layout, positions relative to entry 16 }
+  R_SKY = 0;     { 0..29 }
+  R_MNT = 30;    { 30..54 }
+  R_HIL = 55;    { 55..79 }
+  R_GRS = 80;    { 80..99 }
+  R_DRT = 100;   { 100..139 }
+  R_FOL = 140;   { 140..159 }
+  R_BLD = 160;   { 160..174 }
+
+  { literal solids (224..255 are never blend codes) }
+  L_ROOF = 231;  L_DOOR = 232;  L_WIN = 233;  L_PADD = 234;
+  L_PADL = 235;  L_H = 236;
+
+  ROWS     = CEG_DRAW_H;        { 184 }
+  LW       = 1600;              { level width }
+  NCH      = LW DIV CEG_SCR_W;  { 5 chunks }
+  BPR      = 128;
+  SCR_BASE = 2048;
+  BLK      = 32;
+  MAX_S    = LW - CEG_SCR_W;    { 1280 }
+
+  { camera, scaled from heli-rescue }
+  SCROLL_NORMAL = 1;
+  SCROLL_RETURN = -2;
+  BACKTRACK_ZONE = 48;
+  CEIL_Y = 24;
+  HELIPAD_X = 80;
+
+  N_THEMES = 4;
+  THEME_NAME : ARRAY[0..N_THEMES - 1] OF STRING[8] =
+    ('summer', 'autumn', 'winter', 'volcanic');
+  { per theme: dirt, dirt_dark, grass, grass_dark, mountain, hill,
+    hill_dark, foliage, foliage_dark, building, roof (R, G, B) }
+  TC : ARRAY[0..N_THEMES - 1, 0..10, 0..2] OF Byte = (
+    ((140,80,30),(100,55,15),(60,180,60),(20,120,20),(60,70,100),
+     (40,80,40),(30,70,30),(60,180,60),(20,120,20),(100,55,15),(220,40,40)),
+    ((140,80,30),(100,55,15),(180,160,40),(140,120,20),(80,70,90),
+     (160,100,40),(130,80,30),(180,120,20),(140,80,10),(100,55,15),(180,60,20)),
+    ((150,150,160),(120,120,130),(200,210,220),(170,180,190),(100,110,140),
+     (130,150,170),(110,130,150),(100,140,100),(60,100,60),(80,60,40),(140,40,40)),
+    ((80,50,50),(50,30,30),(60,40,40),(80,30,30),(50,30,40),
+     (80,40,40),(60,30,30),(40,30,20),(30,20,10),(60,40,20),(200,40,20)));
+
+  { terrain key points of heli-rescue: (segment of 20 px at 800 px
+    width, ground y at 600 px height) }
+  N_KEYS = 27;
+  KEY_S : ARRAY[0..N_KEYS - 1] OF Integer = (0, 20, 30, 45, 60, 65, 75,
+    90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210, 220,
+    230, 240, 250, 260, 270, 199);
+  KEY_H : ARRAY[0..N_KEYS - 1] OF Integer = (460, 460, 430, 440, 440,
+    420, 440, 450, 380, 360, 390, 370, 450, 440, 420, 480, 480, 440, 440,
+    340, 300, 330, 310, 450, 460, 460, 460);
+
+  { mountains (x, peak y, width) at 800 x 600, scaled on use }
+  N_PEAKS = 9;
+  PK_X : ARRAY[0..N_PEAKS - 1] OF Integer = (0, 300, 700, 1200, 1700, 2200, 2700, 3200, 3700);
+  PK_Y : ARRAY[0..N_PEAKS - 1] OF Integer = (50, 35, 45, 30, 40, 25, 50, 35, 45);
+  PK_W : ARRAY[0..N_PEAKS - 1] OF Integer = (200, 180, 220, 160, 200, 150, 190, 170, 210);
+
+  { helicopter, 24 x 12, facing right }
+  HW_ = 24;  HH_ = 12;
+  HELI_A : ARRAY[0..HH_ - 1] OF STRING[HW_] = (
+    '..GGGGGGGGGGGGGGGGGGGG..',
+    '............KK..........',
+    '...........KKKK.........',
+    '........OOOOOOOOOO......',
+    'D......OOOOOOOOOOOWWW...',
+    'DD...OOOOOOOOOOOOOWWWW..',
+    'DDOOOOOOOOOOOOOOOOWWWWW.',
+    'DDDOOOOOLLLLLLLLOOOOOOOO',
+    'D......OOOOOOOOOOOOOOOO.',
+    '.........OOOOOOOOOOOO...',
+    '..........K.......K.....',
+    '.......KKKKKKKKKKKKKKKK.');
+  HELI_B : ARRAY[0..1] OF STRING[HW_] = (
+    '.......KKKKKKKKKKKK.....',
+    '............KK..........');
+
+TYPE
+  TBg  = ARRAY[0..ROWS - 1] OF TCegRow;
+  TSeg = ARRAY[0..127] OF Byte;
+  PByte = ^Byte;
+
+VAR
+  Land    : ARRAY[0..NCH - 1] OF ^TBg;
+  GroundY : ARRAY[0..LW - 1] OF Integer;
+  Cod     : ARRAY[0..255] OF Boolean;
+  FixA, FixB : ARRAY[0..ROWS - 1] OF Byte;
+  NeedFix, OldNeed : ARRAY[0..ROWS - 1] OF Boolean;
+  S, OldS, LoL, LoR : Integer;    { scroll, last fix, loaded columns }
+  AutoSpeed, Theme : Integer;
+  FixOn, Paused, DoBench, DoVerify, Fresh, DoAuto, DoLevel, DoCheck : Boolean;
+  Arg     : STRING;
+  I       : Integer;
+  FpsStr  : STRING[12];
+  { helicopter: world centre x, top y }
+  HXw, HY, Face, Rotor : Integer;
+  Grounded : Boolean;
+  Spr     : ARRAY[0..3, 0..HH_ - 1, 0..HW_ - 1] OF Byte;
+  OBX     : Integer;
+  OHY     : Integer;
+  HaveOld : Boolean;
+  Tick    : LongInt;
+  Buf     : ARRAY[0..31, 0..63] OF Byte;
+  RowB    : TSeg;
+  U0, UW, V0, VH : Integer;
+  {$IFDEF HARDWARE}
+  Ticks   : LongInt ABSOLUTE $0040:$006C;
+  T0, F0  : LongInt;
+  FontSeg, FontOfs : Word;
+  {$ELSE}
+  GraphDriver, GraphMode : Integer;
+  {$ENDIF}
+
+{ ===============================================================
+  Palette: one theme = one set of ramp colours, same stops
+  =============================================================== }
+FUNCTION Sc(V : Integer; F : TFloat) : Integer;
+VAR R : Integer;
+BEGIN
+  R := Round(V * F);
+  if R > 255 then R := 255;
+  if R < 0 then R := 0;
+  Sc := R;
+END;
+
+PROCEDURE Seg2(A, B : Integer; R0, G0, B0, R1, G1, B1 : Integer);
+VAR
+  J : Integer;
+  F : TFloat;
+BEGIN
+  for J := A to B do
+  begin
+    F := (J - A) / (B - A);
+    CegSetPal8(CEG_FIRST_RAMP + J, Round(R0 + F * (R1 - R0)),
+               Round(G0 + F * (G1 - G0)), Round(B0 + F * (B1 - B0)));
+  end;
+  CegSetStop(A);
+  CegSetStop(B);
+END;
+
+PROCEDURE SegC(A, B, C0 : Integer; F0, F1 : TFloat);
+{ ramp from theme colour C0 scaled by F0 to the same scaled by F1 }
+BEGIN
+  Seg2(A, B, Sc(TC[Theme, C0, 0], F0), Sc(TC[Theme, C0, 1], F0),
+       Sc(TC[Theme, C0, 2], F0), Sc(TC[Theme, C0, 0], F1),
+       Sc(TC[Theme, C0, 1], F1), Sc(TC[Theme, C0, 2], F1));
+END;
+
+PROCEDURE SegCC(A, B, C0, C1 : Integer; F0, F1 : TFloat);
+BEGIN
+  Seg2(A, B, Sc(TC[Theme, C0, 0], F0), Sc(TC[Theme, C0, 1], F0),
+       Sc(TC[Theme, C0, 2], F0), Sc(TC[Theme, C1, 0], F1),
+       Sc(TC[Theme, C1, 1], F1), Sc(TC[Theme, C1, 2], F1));
+END;
+
+PROCEDURE LoadTheme;
+BEGIN
+  if Theme = 3 then
+  begin
+    Seg2(R_SKY, 15, 30, 10, 20, 120, 50, 40);       { volcanic dusk }
+    Seg2(15, 29, 120, 50, 40, 230, 140, 70);
+  end
+  else
+  begin
+    Seg2(R_SKY, 15, 40, 90, 190, 100, 180, 255);    { heli-rescue sky blue }
+    Seg2(15, 29, 100, 180, 255, 200, 225, 250);
+  end;
+  SegC(R_MNT, 54, 4, 0.55, 1.7);
+  SegCC(R_HIL, 79, 6, 5, 0.8, 1.25);
+  SegCC(R_GRS, 99, 3, 2, 0.9, 1.15);
+  SegCC(R_DRT, 119, 1, 1, 0.55, 1.0);
+  SegCC(120, 139, 1, 0, 1.0, 1.15);
+  SegCC(R_FOL, 159, 8, 7, 0.7, 1.2);
+  SegC(R_BLD, 174, 9, 0.6, 1.4);
+  CegBuildStops;
+  CegSetPal8(L_ROOF, TC[Theme, 10, 0], TC[Theme, 10, 1], TC[Theme, 10, 2]);
+  CegSetPal8(L_DOOR, 80, 80, 80);
+  CegSetPal8(L_WIN, 240, 220, 40);
+  CegSetPal8(L_PADD, 80, 80, 80);
+  CegSetPal8(L_PADL, 140, 140, 140);
+  CegSetPal8(L_H, 255, 255, 255);
+  { helicopter }
+  CegSetPal8(225,  55,  55,  60);
+  CegSetPal8(226, 145, 145, 150);
+  CegSetPal8(227, 100, 130,  40);
+  CegSetPal8(228, 150, 180,  70);
+  CegSetPal8(229,  20, 110,  20);
+  CegSetPal8(230, 120, 195, 255);
+END;
+
+{ ===============================================================
+  Level
+  =============================================================== }
+FUNCTION Clamp01(V : TFloat) : TFloat;
+BEGIN
+  if V < 0.0 then V := 0.0;
+  if V > 1.0 then V := 1.0;
+  Clamp01 := V;
+END;
+
+FUNCTION GroundF(X : TFloat) : TFloat;
+{ heli-rescue's key-point interpolation per 20-px segment, here per
+  pixel (smooth), plus a gentle ripple instead of random noise }
+VAR
+  Sg, T, H : TFloat;
+  K, PK, NK : Integer;
+BEGIN
+  Sg := X / 8.0;                        { 20 px * 0.4 }
+  { as the original: prev = last key in list order with s <= seg,
+    next = first key in list order with s >= seg }
+  PK := -1;  NK := -1;
+  for K := 0 to N_KEYS - 1 do
+  begin
+    if KEY_S[K] <= Sg then PK := K;
+    if (KEY_S[K] >= Sg) and (NK < 0) then NK := K;
+  end;
+  if (PK < 0) or (NK < 0) then H := 460
+  else if KEY_S[PK] = KEY_S[NK] then H := KEY_H[PK]
+  else
+  begin
+    T := (Sg - KEY_S[PK]) / (KEY_S[NK] - KEY_S[PK]);
+    H := KEY_H[PK] + (KEY_H[NK] - KEY_H[PK]) * T;
+  end;
+  GroundF := H * 0.3 + 0.7 * Sin(X * 0.21) + 0.5 * Sin(X * 0.077 + 1.0);
+END;
+
+FUNCTION HillF(X : TFloat) : TFloat;
+BEGIN
+  HillF := 126.0 + 9.0 * Sin(X * 0.0075) + 6.0 * Sin(X * 0.0175);
+END;
+
+PROCEDURE EncodeLit(VAR Pos : TPosRow; VAR Lit : TCegRow; VAR Row : TCegRow);
+{ 32-px blocks; inside a block, literal pixels split the ramp ranges }
+VAR B, X, X0 : Integer;
+BEGIN
+  for B := 0 to CEG_SCR_W DIV BLK - 1 do
+  begin
+    X := B * BLK;
+    while X < B * BLK + BLK do
+    begin
+      if Lit[X] <> 0 then
+      begin
+        Row[X] := Lit[X];
+        Inc(X);
+      end
+      else
+      begin
+        X0 := X;
+        while (X < B * BLK + BLK) and (Lit[X] = 0) do Inc(X);
+        CegEncodeRange(Pos, Row, X0, X - 1);
+      end;
+    end;
+  end;
+END;
+
+PROCEDURE RenderLevel;
+VAR
+  K, X, GX, Y, P, T : Integer;
+  G, H, M, Sh, Lt, D, Cx, Hw, F : TFloat;
+  MTop, MSh, HTop : ARRAY[0..CEG_SCR_W - 1] OF TFloat;
+  GTop : ARRAY[0..CEG_SCR_W - 1] OF TFloat;
+  Pos : TPosRow;
+  Lit : TCegRow;
+  TreeX : ARRAY[0..63] OF Integer;
+  NT : Integer;
+  G20, G80 : Integer;
+
+  FUNCTION TreeAt(GX, Y : Integer; VAR Ps : TFloat; VAR Lt2 : Byte) : Boolean;
+  VAR
+    J, Dx, Gy : Integer;
+    Ap, Bs, Hh, W : TFloat;
+  BEGIN
+    TreeAt := False;
+    Lt2 := 0;
+    for J := 0 to NT - 1 do
+    begin
+      Dx := GX - TreeX[J];
+      if Abs(Dx) <= 6 then
+      begin
+        Gy := GroundY[TreeX[J]];
+        { foliage: two triangles }
+        Ap := Gy - 15.0;  Bs := Gy - 8.4;
+        Hh := (Y - Ap) / (Bs - Ap);
+        if (Hh >= 0.0) and (Hh <= 1.0) and (Abs(Dx) <= Hh * 6.0) then
+        begin
+          Ps := R_FOL + Clamp01(0.75 - 0.08 * Dx - 0.25 * Hh) * 19.0;
+          TreeAt := True;
+          Exit;
+        end;
+        Ap := Gy - 12.6;  Bs := Gy - 7.2;
+        Hh := (Y - Ap) / (Bs - Ap);
+        if (Hh >= 0.0) and (Hh <= 1.0) and (Abs(Dx) <= Hh * 4.8) then
+        begin
+          Ps := R_FOL + Clamp01(0.55 - 0.08 * Dx - 0.2 * Hh) * 19.0;
+          TreeAt := True;
+          Exit;
+        end;
+        { trunk }
+        if (Dx >= -1) and (Dx <= 0) and (Y >= Gy - 9) and (Y < Gy) then
+        begin
+          Ps := R_BLD + 4.0 + 6.0 * (Dx + 1);
+          TreeAt := True;
+          Exit;
+        end;
+      end;
+    end;
+  END;
+
+VAR
+  Lb : Byte;
+  Ps : TFloat;
+BEGIN
+  for X := 0 to LW - 1 do GroundY[X] := Round(GroundF(X));
+  { trees: every 24..60 px, not on the base, not on steep ground }
+  NT := 0;
+  X := 170;
+  while (X < LW - 10) and (NT < 64) do
+  begin
+    if (GroundY[X] >= 92) and (GroundY[X] <= 148) and
+       (Abs(GroundY[X + 3] - GroundY[X - 3]) <= 3) then
+    begin
+      TreeX[NT] := X;
+      Inc(NT);
+    end;
+    X := X + 24 + (X * 7 + 13) MOD 37;
+  end;
+  G20 := GroundY[20];
+  G80 := GroundY[HELIPAD_X];
+
+  for K := 0 to NCH - 1 do
+  begin
+    for X := 0 to CEG_SCR_W - 1 do
+    begin
+      GX := K * CEG_SCR_W + X;
+      GTop[X] := GroundF(GX);
+      HTop[X] := HillF(GX);
+      MTop[X] := 999.0;  MSh[X] := 0.5;
+      for P := 0 to N_PEAKS - 1 do
+      begin
+        Hw := PK_W[P] * 0.2;               { half width, x 0.4 }
+        Cx := PK_X[P] * 0.4 + Hw;
+        D := Abs(GX - Cx);
+        if D < Hw then
+        begin
+          M := PK_Y[P] * 0.3 + (ROWS - PK_Y[P] * 0.3) * D / Hw;
+          if M < MTop[X] then
+          begin
+            MTop[X] := M;
+            { lit left face, shaded right face, darker towards the ridge }
+            if GX < Cx then MSh[X] := 0.55 + 0.35 * D / Hw
+            else MSh[X] := 0.35 - 0.2 * D / Hw;
+          end;
+        end;
+      end;
+    end;
+    for Y := 0 to ROWS - 1 do
+    begin
+      for X := 0 to CEG_SCR_W - 1 do
+      begin
+        GX := K * CEG_SCR_W + X;
+        Lit[X] := 0;
+        G := GTop[X];
+        if Y >= G then
+        begin
+          D := Y - G;
+          if D < 2.0 then
+            Pos[X] := R_GRS + Clamp01(0.75 - 0.3 * D + 0.15 * Sin(GX * 0.37)) * 19.0
+          else
+          begin
+            Sh := 0.85 - 0.6 * D / 45.0 + 0.06 * Sin(GX * 0.13 + Y * 0.9);
+            Pos[X] := R_DRT + Clamp01(Sh) * 39.0;
+          end;
+        end
+        else if TreeAt(GX, Y, Ps, Lb) then
+          Pos[X] := Ps
+        else if (GX >= 20) and (GX < 36) and (Y >= G20 - 15) and (Y < G20) then
+        begin
+          { base building: wall gradient, windows, door }
+          Pos[X] := R_BLD + Clamp01(0.75 - 0.03 * (GX - 20)) * 14.0;
+          if (Y >= G20 - 12) and (Y < G20 - 9) and
+             (((GX >= 22) and (GX < 26)) or ((GX >= 30) and (GX < 34))) then
+            Lit[X] := L_WIN;
+          if (Y >= G20 - 7) and (GX >= 26) and (GX < 30) then Lit[X] := L_DOOR;
+        end
+        else if (GX >= 18) and (GX < 38) and (Y >= G20 - 17) and (Y < G20 - 15) then
+        begin
+          Pos[X] := R_BLD;  Lit[X] := L_ROOF;
+        end
+        else if (Abs(GX - HELIPAD_X) <= 12) and (Y >= G80 - 3) and (Y < G80) then
+        begin
+          { helipad: dark rim, light pad, white H }
+          F := Sqr((GX - HELIPAD_X) / 12.0) + Sqr((Y - (G80 - 1.5)) / 2.0);
+          if F <= 1.0 then
+          begin
+            Pos[X] := R_BLD;
+            if F <= 0.55 then Lit[X] := L_PADL else Lit[X] := L_PADD;
+            if (Y = G80 - 2) and ((GX = HELIPAD_X - 2) or (GX = HELIPAD_X + 1)) then Lit[X] := L_H;
+            if (Y = G80 - 1) and (GX >= HELIPAD_X - 2) and (GX <= HELIPAD_X + 1) then Lit[X] := L_H;
+          end
+          else if Y >= HTop[X] then
+            Pos[X] := R_HIL + Clamp01(0.7 - (Y - HTop[X]) / 30.0) * 24.0
+          else
+            Pos[X] := R_SKY + Clamp01(Y / 120.0) * 29.0;
+        end
+        else if Y >= HTop[X] then
+        begin
+          Sh := 0.85 - (Y - HTop[X]) / 30.0 + 0.05 * Sin(GX * 0.05 + 1.0);
+          Pos[X] := R_HIL + Clamp01(Sh) * 24.0;
+        end
+        else if Y >= MTop[X] then
+        begin
+          Sh := MSh[X] - 0.25 * (Y - MTop[X]) / (ROWS - MTop[X] + 1.0);
+          Pos[X] := R_MNT + Clamp01(Sh) * 24.0;
+        end
+        else
+          Pos[X] := R_SKY + Clamp01(Y / 120.0) * 29.0;
+      end;
+      EncodeLit(Pos, Lit, Land[K]^[Y]);
+    end;
+  end;
+END;
+
+PROCEDURE GetLevel(Fresh : Boolean);
+{ the encoded level is cached in HELICEG.LND; GroundY is cheap and
+  always computed }
+VAR
+  F : FILE;
+  K : Integer;
+  Res : Word;
+  Ok : Boolean;
+BEGIN
+  Ok := False;
+  if not Fresh then
+  begin
+    Assign(F, 'HELICEG.LND');
+    {$I-} Reset(F, 1); {$I+}
+    if IOResult = 0 then
+    begin
+      if FileSize(F) = LongInt(SizeOf(TBg)) * NCH then
+      begin
+        Ok := True;
+        for K := 0 to NCH - 1 do
+        begin
+          BlockRead(F, Land[K]^, SizeOf(TBg), Res);
+          if Res <> SizeOf(TBg) then Ok := False;
+        end;
+      end;
+      Close(F);
+    end;
+  end;
+  if Ok then
+  begin
+    for K := 0 to LW - 1 do GroundY[K] := Round(GroundF(K));
+  end
+  else
+  begin
+    RenderLevel;
+    Assign(F, 'HELICEG.LND');
+    {$I-} Rewrite(F, 1); {$I+}
+    if IOResult = 0 then
+    begin
+      for K := 0 to NCH - 1 do BlockWrite(F, Land[K]^, SizeOf(TBg));
+      Close(F);
+    end;
+  end;
+END;
+
+FUNCTION Byt(Y, C : Integer) : Byte;
+BEGIN
+  Byt := Land[C DIV CEG_SCR_W]^[Y][C MOD CEG_SCR_W];
+END;
+
+{ ===============================================================
+  Left-edge fix: the pair of the run at the left screen edge
+  =============================================================== }
+VAR
+  PQ : ARRAY[0..ROWS - 1] OF Integer;     { Q of the governing pair }
+  PA, PB : ARRAY[0..ROWS - 1] OF Byte;    { that pair }
+  TrackC : Integer;
+  TrackOk : Boolean;
+
+FUNCTION ColP(C : Integer) : PByte;
+BEGIN
+  ColP := @Land[C DIV CEG_SCR_W]^[0][C MOD CEG_SCR_W];
+END;
+
+{$IFDEF HARDWARE}
+FUNCTION ScanBack(P : PByte; X, Lo : Integer) : Integer; assembler;
+{ P = start of a chunk row.  From X down to Lo: return the first X
+  whose pair (X-1, X) holds no code; Lo if none was found before it
+  (that position is not checked) }
+asm
+        mov     bx, OFFSET Cod
+        mov     cx, Lo
+        mov     si, X
+        les     di, P
+        add     di, si                  { es:di = P[X] }
+@@1:    cmp     si, cx
+        jle     @@9
+        mov     al, es:[di]
+        xlat
+        mov     ah, al
+        mov     al, es:[di-1]
+        xlat
+        or      al, ah
+        jz      @@9
+        dec     si
+        dec     di
+        jmp     @@1
+@@9:    mov     ax, si
+end;
+{$ENDIF}
+
+PROCEDURE Rescan(Y, C : Integer);
+{ the governing pair at column C: the last two adjacent solids at or
+  left of C }
+TYPE
+  PRow = ^TCegRow;
+VAR
+  J, K, X : Integer;
+  Rp : PRow;
+  V0, V1 : Byte;
+  Done : Boolean;
+BEGIN
+  J := C;
+  K := J DIV CEG_SCR_W;  X := J MOD CEG_SCR_W;
+  Rp := @Land[K]^[Y];
+  Done := False;
+  repeat
+    {$IFDEF HARDWARE}
+    if K = 0 then J := ScanBack(PByte(Rp), X, 1)
+    else J := ScanBack(PByte(Rp), X, 0);
+    X := J;  J := K * CEG_SCR_W + X;
+    {$ENDIF}
+    V1 := Rp^[X];
+    if X > 0 then V0 := Rp^[X - 1]
+    else V0 := Land[K - 1]^[Y][CEG_SCR_W - 1];
+    if (J <= 1) or not (Cod[V0] or Cod[V1]) then Done := True
+    else
+    begin
+      Dec(J);  Dec(X);
+      if X < 0 then
+      begin
+        Dec(K);  X := CEG_SCR_W - 1;
+        Rp := @Land[K]^[Y];
+      end;
+    end;
+  until Done;
+  PQ[Y] := J;
+  PA[Y] := V0;
+  PB[Y] := V1;
+END;
+
+{$IFDEF HARDWARE}
+PROCEDURE EdgeAsm(P : PByte; FOn : Integer); assembler;
+{ the per-row edge decision of ComputeFix; P = column S, row 0, with
+  column S+1 in the same chunk }
+asm
+        push    ds
+        push    bp
+        les     di, P
+        xor     si, si                  { row }
+        mov     dx, FOn
+@@1:    mov     al, es:[di]
+        mov     bx, OFFSET Cod
+        xlat
+        mov     ah, al                  { Cod[V0] }
+        mov     al, es:[di+1]
+        mov     cl, al                  { V1 }
+        xlat                            { Cod[V1] }
+        mov     ch, al
+        or      ah, al
+        and     ah, dl
+        mov     byte ptr NeedFix[si], ah
+        or      ch, ch
+        jz      @@2
+        mov     al, byte ptr PA[si]
+        mov     byte ptr FixA[si], al
+        mov     al, byte ptr PB[si]
+        mov     byte ptr FixB[si], al
+        jmp     @@3
+@@2:    mov     byte ptr FixA[si], cl
+        mov     byte ptr FixB[si], cl
+@@3:    add     di, CEG_SCR_W
+        inc     si
+        cmp     si, ROWS
+        jb      @@1
+        pop     bp
+        pop     ds
+end;
+{$ENDIF}
+
+PROCEDURE ComputeFix;
+{ per row the pair of the run that contains S+1 is kept up to date:
+  moving right looks only at the new columns, moving left rescans a
+  row only when the edge passes its pair.  A row starting with a code
+  gets the run's pair; a row whose second pixel is a run's P (after a
+  code) gets P twice, so the run's own Q still pairs with it. }
+VAR
+  C, K, Y : Integer;
+  P0, P1 : PByte;
+  V0, V1 : Byte;
+BEGIN
+  C := S + 1;
+  if not TrackOk then
+  begin
+    for Y := 0 to ROWS - 1 do Rescan(Y, C);
+    TrackOk := True;
+  end
+  else if C > TrackC then
+  begin
+    for K := TrackC + 1 to C do
+    begin
+      P0 := ColP(K - 1);  P1 := ColP(K);
+      for Y := 0 to ROWS - 1 do
+      begin
+        V0 := P0^;  V1 := P1^;
+        if not (Cod[V0] or Cod[V1]) then
+        begin
+          PQ[Y] := K;  PA[Y] := V0;  PB[Y] := V1;
+        end;
+        {$IFDEF FPC}
+        Inc(P0, CEG_SCR_W);  Inc(P1, CEG_SCR_W);
+        {$ELSE}
+        Inc(Word(P0), CEG_SCR_W);  Inc(Word(P1), CEG_SCR_W);
+        {$ENDIF}
+      end;
+    end;
+  end
+  else if C < TrackC then
+  begin
+    for Y := 0 to ROWS - 1 do
+      if PQ[Y] > C then Rescan(Y, C);
+  end;
+  TrackC := C;
+  {$IFDEF HARDWARE}
+  if S MOD CEG_SCR_W <> CEG_SCR_W - 1 then
+  begin
+    EdgeAsm(ColP(S), Ord(FixOn));
+    Exit;
+  end;
+  {$ENDIF}
+  P0 := ColP(S);  P1 := ColP(S + 1);
+  for Y := 0 to ROWS - 1 do
+  begin
+    V0 := P0^;  V1 := P1^;
+    NeedFix[Y] := FixOn and (Cod[V0] or Cod[V1]);
+    if Cod[V1] then
+    begin
+      FixA[Y] := PA[Y];  FixB[Y] := PB[Y];
+    end
+    else
+    begin
+      FixA[Y] := V1;  FixB[Y] := V1;
+    end;
+    {$IFDEF FPC}
+    Inc(P0, CEG_SCR_W);  Inc(P1, CEG_SCR_W);
+    {$ELSE}
+    Inc(Word(P0), CEG_SCR_W);  Inc(Word(P1), CEG_SCR_W);
+    {$ENDIF}
+  end;
+END;
+
+PROCEDURE VisibleRow(Y : Integer; VAR Row : TCegRow);
+VAR X : Integer;
+BEGIN
+  for X := 0 to CEG_SCR_W - 1 do Row[X] := Byt(Y, S + X);
+  if NeedFix[Y] then
+  begin
+    Row[0] := FixA[Y];
+    Row[1] := FixB[Y];
+  end;
+END;
+
+{ ===============================================================
+  VGA Mode X, streaming
+  =============================================================== }
+{$IFDEF HARDWARE}
+PROCEDURE ModeX;
+VAR V : Byte;
+BEGIN
+  PortW[$3C4] := $0604;
+  PortW[$3D4] := $0014;
+  PortW[$3D4] := $E317;
+  Port[$3D4] := $11;
+  V := Port[$3D5];  Port[$3D5] := V AND $7F;
+  PortW[$3D4] := (BPR DIV 2) SHL 8 + $13;
+  PortW[$3D4] := $6F18;
+  Port[$3D4] := $07;  V := Port[$3D5];  Port[$3D5] := V OR $10;
+  Port[$3D4] := $09;  V := Port[$3D5];  Port[$3D5] := V AND $BF;
+  V := Port[$3DA];  Port[$3C0] := $30;  V := Port[$3C1];
+  V := V OR $20;
+  I := Port[$3DA];  Port[$3C0] := $30;  Port[$3C0] := V;
+  PortW[$3C4] := $0F02;
+  FillChar(Mem[$A000 : 0], $FFFF, 0);
+  Mem[$A000 : $FFFF] := 0;
+END;
+
+PROCEDURE SetStart;
+VAR A : Word;
+BEGIN
+  A := SCR_BASE + Word(S SHR 2);
+  PortW[$3D4] := (A AND $FF00) + $0C;
+  PortW[$3D4] := (A SHL 8) + $0D;
+END;
+
+PROCEDURE SetPan;
+VAR V : Byte;
+BEGIN
+  V := Port[$3DA];
+  Port[$3C0] := $33;
+  Port[$3C0] := (S AND 3) * 2;
+END;
+
+PROCEDURE CopyCol(Src : PByte; Off : Word); assembler;
+asm
+        push    ds
+        lds     si, Src
+        mov     ax, $A000
+        mov     es, ax
+        mov     di, Off
+        mov     cx, ROWS
+@@1:    mov     al, [si]
+        mov     es:[di], al
+        add     si, CEG_SCR_W
+        add     di, BPR
+        loop    @@1
+        pop     ds
+end;
+
+PROCEDURE PutColumn(C : Integer);
+BEGIN
+  PortW[$3C4] := (1 SHL (C AND 3)) SHL 8 + $02;
+  CopyCol(@Land[C DIV CEG_SCR_W]^[0][C MOD CEG_SCR_W], SCR_BASE + Word(C SHR 2));
+END;
+
+{$ENDIF}
+
+PROCEDURE StreamView;
+{ columns [S, S+319] must be in VRAM.  Column c and c+512 share an
+  address, so the loaded window [LoL, LoR] spans at most 512.  When
+  moving right, columns left of S may hold an old left-edge pair:
+  they count as unloaded. }
+BEGIN
+  while LoR < S + CEG_SCR_W - 1 do
+  begin
+    Inc(LoR);
+    {$IFDEF HARDWARE} PutColumn(LoR); {$ENDIF}
+    if LoR - LoL > 511 then LoL := LoR - 511;
+  end;
+  while LoL > S do
+  begin
+    Dec(LoL);
+    {$IFDEF HARDWARE} PutColumn(LoL); {$ENDIF}
+    if LoR - LoL > 511 then LoR := LoL + 511;
+  end;
+  if S > LoL then LoL := S;
+END;
+
+{$IFDEF HARDWARE}
+PROCEDURE MaskCol(Need : Word; Src : PByte; Stride, Off : Word); assembler;
+{ for each row with Need[y] (DS offset of a Boolean array) write the
+  byte at Src (advancing by Stride) to VRAM A000:Off (step BPR) }
+asm
+        push    ds
+        mov     bx, Need
+        mov     ax, $A000
+        mov     es, ax
+        mov     di, Off
+        mov     dx, Stride
+        lds     si, Src
+        mov     cx, ROWS
+@@1:    push    ds
+        mov     ax, SEG @Data
+        mov     ds, ax
+        mov     al, [bx]
+        pop     ds
+        or      al, al
+        jz      @@2
+        mov     al, [si]
+        mov     es:[di], al
+@@2:    inc     bx
+        add     si, dx
+        add     di, BPR
+        loop    @@1
+        pop     ds
+end;
+
+PROCEDURE PutOld;
+{ camera moved left: put the original bytes back where the old pair
+  is still on screen.  The old frame shows that pair at x = 0, 1, so
+  this must wait for the retrace. }
+VAR J : Integer;
+BEGIN
+  if (OldS > S) and (OldS <= S + CEG_SCR_W - 2) then
+    for J := OldS to OldS + 1 do
+    begin
+      PortW[$3C4] := (1 SHL (J AND 3)) SHL 8 + $02;
+      MaskCol(Ofs(OldNeed), ColP(J), CEG_SCR_W, SCR_BASE + Word(J SHR 2));
+    end;
+END;
+
+PROCEDURE PutFix;
+{ the new pair at S, S+1 }
+BEGIN
+  PortW[$3C4] := (1 SHL (S AND 3)) SHL 8 + $02;
+  MaskCol(Ofs(NeedFix), @FixA, 1, SCR_BASE + Word(S SHR 2));
+  PortW[$3C4] := (1 SHL ((S + 1) AND 3)) SHL 8 + $02;
+  MaskCol(Ofs(NeedFix), @FixB, 1, SCR_BASE + Word((S + 1) SHR 2));
+END;
+{$ENDIF}
+
+PROCEDURE FullLoad;
+BEGIN
+  TrackOk := False;
+  LoL := S;  LoR := S - 1;
+  StreamView;
+  ComputeFix;
+  OldS := S;
+  {$IFDEF HARDWARE}
+  PutFix;
+  {$ENDIF}
+  OldNeed := NeedFix;
+END;
+
+{ ===============================================================
+  Helicopter sprite (as HELIT)
+  =============================================================== }
+PROCEDURE BuildSprite;
+VAR
+  F, Y, X, SX : Integer;
+  Ch : Char;
+  V : Byte;
+BEGIN
+  for F := 0 to 3 do
+    for Y := 0 to HH_ - 1 do
+      for X := 0 to HW_ - 1 do
+      begin
+        if (F AND 1 = 1) and (Y < 2) then Ch := HELI_B[Y][X + 1]
+        else Ch := HELI_A[Y][X + 1];
+        case Ch of
+          'K': V := 225;
+          'G': V := 226;
+          'O': V := 227;
+          'L': V := 228;
+          'D': V := 229;
+          'W': V := 230;
+        else
+          V := 0;
+        end;
+        if F >= 2 then SX := HW_ - 1 - X else SX := X;
+        Spr[F, Y, SX] := V;
+      end;
+END;
+
+PROCEDURE GetSeg(Y, M, N : Integer; VAR Dst : TSeg);
+VAR P, L, X : Integer;
+BEGIN
+  P := 0;
+  while N > 0 do
+  begin
+    X := M MOD CEG_SCR_W;
+    L := CEG_SCR_W - X;
+    if L > N then L := N;
+    Move(Land[M DIV CEG_SCR_W]^[Y][X], Dst[P], L);
+    Inc(P, L);  Dec(N, L);  Inc(M, L);
+  end;
+END;
+
+{$IFDEF HARDWARE}
+PROCEDURE SimRow(SBi, BoxOfs : Word; Pre : Integer); assembler;
+asm
+        cld
+        mov     si, OFFSET RowB
+        add     si, SBi
+        xor     bx, bx
+        xor     dx, dx
+        mov     cx, Pre
+        jcxz    @@p2
+@@l1:   lodsb
+        mov     ah, al
+        sub     ah, 192
+        cmp     ah, 32
+        jb      @@c1
+        or      dh, dh
+        jz      @@n1
+        mov     bl, dl
+@@n1:   mov     bh, al
+        mov     dl, al
+        mov     dh, 1
+        loop    @@l1
+        jmp     @@p2
+@@c1:   xor     dh, dh
+        loop    @@l1
+@@p2:   mov     di, BoxOfs
+        mov     cx, HW_
+@@l2:   lodsb
+        mov     ah, al
+        sub     ah, 192
+        cmp     ah, 32
+        jb      @@c2
+        or      dh, dh
+        jz      @@s2
+        mov     bl, dl
+@@s2:   mov     bh, al
+        mov     dl, al
+        mov     dh, 1
+        jmp     @@w2
+@@c2:   xor     dh, dh
+        cmp     ah, 16
+        jb      @@b2
+        mov     al, bl
+        jmp     @@w2
+@@b2:   mov     al, bh
+@@w2:   cmp     byte ptr [di], 0
+        jne     @@k2
+        mov     [di], al
+@@k2:   inc     di
+        loop    @@l2
+        xor     cl, cl
+        mov     ch, 2
+@@l3:   lodsb
+        mov     ah, al
+        sub     ah, 192
+        cmp     ah, 32
+        jb      @@c3
+        or      dh, dh
+        jz      @@s3
+        mov     bl, dl
+@@s3:   mov     bh, al
+        mov     dl, al
+        mov     dh, 1
+        jmp     @@e3
+@@c3:   xor     dh, dh
+        mov     cl, 1
+@@e3:   dec     ch
+        jnz     @@l3
+        or      cl, cl
+        jz      @@done
+        mov     [di], bl
+        mov     [di + 1], bh
+@@done:
+end;
+{$ENDIF}
+
+PROCEDURE ComposeSprite;
+VAR
+  NBX, U1, SB, R0 : Integer;
+  V1, R, Y, K, F, SY, Len, Off, BX, SBi, BE : Integer;
+  V, A, B, PrevV : Byte;
+  PrevS : Boolean;
+BEGIN
+  NBX := HXw - HW_ DIV 2;
+  if HaveOld then
+  begin
+    if OBX < NBX then U0 := OBX else U0 := NBX;
+    if OBX > NBX then U1 := OBX else U1 := NBX;
+    if OHY < HY then V0 := OHY else V0 := HY;
+    if OHY > HY then V1 := OHY else V1 := HY;
+  end
+  else
+  begin
+    U0 := NBX;  U1 := NBX;  V0 := HY;  V1 := HY;
+  end;
+  U1 := U1 + HW_ + 1;
+  V1 := V1 + HH_ - 1;
+  UW := U1 - U0 + 1;
+  VH := V1 - V0 + 1;
+  SB := NBX - NBX MOD BLK;
+  if SB < U0 then R0 := SB else R0 := U0;
+  Len := U1 - R0 + 1;
+  Off := U0 - R0;
+  BX := NBX - R0;
+  SBi := SB - R0;
+  BE := BX + HW_;
+  F := Face * 2 + Rotor;
+  for R := 0 to VH - 1 do
+  begin
+    Y := V0 + R;
+    GetSeg(Y, R0, Len, RowB);
+    Move(RowB[Off], Buf[R, 0], UW);
+    if (Y >= HY) and (Y < HY + HH_) then
+    begin
+      SY := Y - HY;
+      Move(Spr[F, SY, 0], Buf[R, BX - Off], HW_);
+      {$IFDEF HARDWARE}
+      SimRow(SBi, Ofs(Buf[R, BX - Off]), BX - SBi);
+      {$ELSE}
+      A := 0;  B := 0;  PrevV := 0;  PrevS := False;
+      for K := SBi to BE + 1 do
+      begin
+        V := RowB[K];
+        if Cod[V] then
+          PrevS := False
+        else
+        begin
+          if PrevS then A := PrevV;
+          B := V;  PrevS := True;  PrevV := V;
+        end;
+        if (K >= BX) and (K < BE) and (Buf[R, K - Off] = 0) then
+        begin
+          if Cod[V] then
+          begin
+            if V < 208 then Buf[R, K - Off] := B
+            else Buf[R, K - Off] := A;
+          end
+          else
+            Buf[R, K - Off] := V;
+        end;
+      end;
+      if Cod[RowB[BE]] or Cod[RowB[BE + 1]] then
+      begin
+        Buf[R, BE - Off] := A;
+        Buf[R, BE + 1 - Off] := B;
+      end;
+      {$ENDIF}
+    end;
+  end;
+  OBX := NBX;  OHY := HY;
+  HaveOld := True;
+END;
+
+PROCEDURE PatchBuf;
+VAR R, Y : Integer;
+BEGIN
+  for R := 0 to VH - 1 do
+  begin
+    Y := V0 + R;
+    if NeedFix[Y] then
+    begin
+      if (S >= U0) and (S < U0 + UW) then Buf[R, S - U0] := FixA[Y];
+      if (S + 1 >= U0) and (S + 1 < U0 + UW) then Buf[R, S + 1 - U0] := FixB[Y];
+    end;
+  end;
+END;
+
+{$IFDEF HARDWARE}
+PROCEDURE BlitBuf;
+VAR
+  P, I0, I, R : Integer;
+  Off : Word;
+BEGIN
+  for R := 0 to VH - 1 do
+    for P := 0 to 3 do
+    begin
+      I0 := (P - (U0 AND 3)) AND 3;
+      if I0 < UW then
+      begin
+        PortW[$3C4] := (1 SHL P) SHL 8 + $02;
+        Off := SCR_BASE + Word((U0 + I0) SHR 2) + Word(V0 + R) * BPR;
+        I := I0;
+        while I < UW do
+        begin
+          Mem[$A000 : Off] := Buf[R, I];
+          Inc(Off);
+          Inc(I, 4);
+        end;
+      end;
+    end;
+END;
+{$ENDIF}
+
+PROCEDURE ModelRow(Y : Integer; VAR Row : TCegRow);
+VAR I, C : Integer;
+BEGIN
+  VisibleRow(Y, Row);
+  if (Y >= V0) and (Y < V0 + VH) then
+    for I := 0 to UW - 1 do
+    begin
+      C := U0 + I;
+      if (C >= S) and (C < S + CEG_SCR_W) then
+        Row[C - S] := Buf[Y - V0, I];
+    end;
+  if NeedFix[Y] then
+  begin
+    Row[0] := FixA[Y];
+    Row[1] := FixB[Y];
+  end;
+END;
+
+{ ===============================================================
+  Keyboard (INT 9 key state)
+  =============================================================== }
+CONST
+  SC_ESC = $01;  SC_W = $11;  SC_A = $1E;  SC_S = $1F;  SC_D = $20;
+  SC_F = $21;  SC_R = $13;  SC_T = $14;  SC_SPACE = $39;
+  SC_UP = $48;  SC_LEFT = $4B;  SC_RIGHT = $4D;  SC_DOWN = $50;
+
+VAR
+  KeyDown, Pressed : ARRAY[0..127] OF Boolean;   { Pressed: latched new press }
+  IdleT   : Integer;
+  {$IFDEF HARDWARE}
+  OldInt9, OldExit : Pointer;
+  {$ELSE}
+  Hold    : ARRAY[0..127] OF Integer;
+  {$ENDIF}
+
+{$IFDEF HARDWARE}
+{$F+}
+PROCEDURE KbdInt; INTERRUPT;
+VAR B : Byte;
+BEGIN
+  B := Port[$60];
+  if (B AND $80) = 0 then
+  begin
+    if not KeyDown[B] then Pressed[B] := True;    { ignore typematic repeats }
+    KeyDown[B] := True;
+  end
+  else
+    KeyDown[B AND $7F] := False;
+  Port[$20] := $20;
+END;
+
+PROCEDURE KbdExit;
+BEGIN
+  SetIntVec($09, OldInt9);
+  ExitProc := OldExit;
+END;
+{$F-}
+{$ENDIF}
+
+PROCEDURE KbdInstall;
+BEGIN
+  FillChar(KeyDown, SizeOf(KeyDown), 0);
+  FillChar(Pressed, SizeOf(Pressed), 0);
+  {$IFDEF HARDWARE}
+  GetIntVec($09, OldInt9);
+  OldExit := ExitProc;
+  ExitProc := @KbdExit;
+  SetIntVec($09, @KbdInt);
+  {$ELSE}
+  FillChar(Hold, SizeOf(Hold), 0);
+  {$ENDIF}
+END;
+
+PROCEDURE KbdPoll;
+{$IFDEF FRONTLINUX}
+VAR
+  C : Char;
+  K : Integer;
+{$ENDIF}
+BEGIN
+  {$IFDEF FRONTLINUX}
+  for K := 0 to 127 do
+    if Hold[K] > 0 then Dec(Hold[K]);
+  while KeyPressed do
+  begin
+    C := ReadKey;
+    K := 0;
+    if C = #0 then
+    begin
+      C := ReadKey;
+      case C of
+        'H': K := SC_UP;
+        'K': K := SC_LEFT;
+        'M': K := SC_RIGHT;
+        'P': K := SC_DOWN;
+      end;
+    end
+    else
+      case UpCase(C) of
+        #27: K := SC_ESC;
+        'W': K := SC_W;
+        'A': K := SC_A;
+        'S': K := SC_S;
+        'D': K := SC_D;
+        'F': K := SC_F;
+        'R': K := SC_R;
+        'T': K := SC_T;
+        ' ': K := SC_SPACE;
+      end;
+    if K <> 0 then
+    begin
+      if Hold[K] = 0 then
+      begin
+        Hold[K] := 2;
+        Pressed[K] := True;
+      end
+      else Hold[K] := 12;
+    end;
+  end;
+  for K := 0 to 127 do KeyDown[K] := Hold[K] > 0;
+  {$ENDIF}
+END;
+
+FUNCTION Hit(K : Integer) : Boolean;
+BEGIN
+  { reads and clears the latch, so a press made while a frame was
+    being drawn is never lost }
+  Hit := Pressed[K];
+  Pressed[K] := False;
+END;
+
+{ ===============================================================
+  Status (split screen)
+  =============================================================== }
+PROCEDURE Status(L1, L2 : STRING);
+{$IFDEF HARDWARE}
+CONST
+  Old1 : STRING = '';
+  Old2 : STRING = '';
+  PROCEDURE Txt(S : STRING; VAR Old : STRING; Y0 : Integer; Col : Byte);
+  VAR
+    C, Ry, Bt, Pl : Integer;
+    Bits : Byte;
+    N, O : Char;
+  BEGIN
+    for C := 1 to CEG_SCR_W DIV 8 do
+    begin
+      if C <= Length(S) then N := S[C] else N := ' ';
+      if C <= Length(Old) then O := Old[C] else O := ' ';
+      if N <> O then
+        for Pl := 0 to 3 do
+        begin
+          PortW[$3C4] := (1 SHL Pl) SHL 8 + $02;
+          for Ry := 0 to 7 do
+          begin
+            Bits := Mem[FontSeg : FontOfs + Ord(N) * 8 + Ry];
+            Bt := Pl;
+            while Bt < 8 do
+            begin
+              if (Bits AND ($80 SHR Bt)) <> 0 then
+                Mem[$A000 : (Y0 + Ry) * BPR + ((C - 1) * 8 + Bt) SHR 2] := Col
+              else
+                Mem[$A000 : (Y0 + Ry) * BPR + ((C - 1) * 8 + Bt) SHR 2] := 0;
+              Inc(Bt, 4);
+            end;
+          end;
+        end;
+    end;
+    Old := S;
+  END;
+{$ENDIF}
+BEGIN
+  {$IFDEF HARDWARE}
+  if Length(L1) > 40 then L1[0] := #40;
+  if Length(L2) > 40 then L2[0] := #40;
+  Txt(L1, Old1, 0, 15);
+  Txt(L2, Old2, 8, 7);
+  {$ELSE}
+  SetFillStyle(SolidFill, 0);
+  Bar(0, CEG_DRAW_H, CEG_SCR_W - 1, CEG_SCR_H - 1);
+  SetColor($FFFFFF);
+  OutTextXY(0, CEG_DRAW_H, L1);
+  SetColor($A8A8A8);
+  OutTextXY(0, CEG_DRAW_H + 8, L2);
+  {$ENDIF}
+END;
+
+PROCEDURE ShowStatus;
+VAR T, M : STRING;
+BEGIN
+  if AutoSpeed < 0 then M := 'RETURN' else M := '      ';
+  if Grounded then T := 'landed' else T := '      ';
+  Status('HELI p1e ' + FpsStr + 'fps ' + THEME_NAME[Theme] + ' ' + T + ' ' + M,   { 40 columns }
+         'arrows fly R return T theme F fix Esc');
+END;
+
+{ ===============================================================
+  Frame
+  =============================================================== }
+PROCEDURE WaitDisplay;
+BEGIN
+  {$IFDEF HARDWARE}
+  while (Port[$03DA] AND 8) <> 0 do ;
+  {$ENDIF}
+END;
+
+PROCEDURE WaitRetrace;
+BEGIN
+  {$IFDEF HARDWARE}
+  while (Port[$03DA] AND 8) = 0 do ;
+  {$ELSE}
+  Delay(14);
+  {$ENDIF}
+END;
+
+FUNCTION GroundUnder(X : Integer) : Integer;
+{ highest ground under the skids }
+VAR J, G, M : Integer;
+BEGIN
+  M := 999;
+  J := X - 8;
+  while J <= X + 8 do
+  begin
+    if (J >= 0) and (J < LW) then
+    begin
+      G := GroundY[J];
+      if G < M then M := G;
+    end;
+    Inc(J, 4);
+  end;
+  GroundUnder := M;
+END;
+
+PROCEDURE MoveHeli;
+VAR VX, VY, G : Integer;
+BEGIN
+  Inc(Tick);
+  Rotor := (Tick SHR 1) AND 1;
+  VX := 0;  VY := 0;
+  if KeyDown[SC_LEFT] or KeyDown[SC_A] then VX := -2;
+  if KeyDown[SC_RIGHT] or KeyDown[SC_D] then VX := 2;
+  if KeyDown[SC_UP] or KeyDown[SC_W] then VY := -2;
+  if KeyDown[SC_DOWN] or KeyDown[SC_S] then VY := 2;
+  if (VX <> 0) or (VY <> 0) then
+  begin
+    DoAuto := False;
+    IdleT := 0;
+  end
+  else if not DoAuto then
+  begin
+    Inc(IdleT);
+    if IdleT > 350 then DoAuto := True;
+  end;
+  if DoAuto then
+  begin
+    { keep the helicopter at about screen x 140, cruising height }
+    VX := S + 140 + Round(40.0 * Sin(Tick * 0.011)) - HXw;
+    VY := 50 + Round(25.0 * Sin(Tick * 0.017)) - HY;
+    if VX > 2 then VX := 2;
+    if VX < -2 then VX := -2;
+    if VY > 2 then VY := 2;
+    if VY < -2 then VY := -2;
+  end;
+  HXw := HXw + VX;
+  HY := HY + VY;
+  if HXw < HW_ DIV 2 + 1 then HXw := HW_ DIV 2 + 1;
+  if HXw > LW - HW_ DIV 2 - 3 then HXw := LW - HW_ DIV 2 - 3;
+  if HY < CEIL_Y then HY := CEIL_Y;
+  G := GroundUnder(HXw);
+  if HY + HH_ >= G then
+  begin
+    HY := G - HH_;
+    Grounded := True;
+  end
+  else
+    Grounded := False;
+  if VX > 0 then Face := 0
+  else if VX < 0 then Face := 1
+  else if AutoSpeed >= 0 then Face := 0
+  else Face := 1;
+END;
+
+PROCEDURE Camera;
+{ heli-rescue's _update_camera, scaled }
+VAR Sp, Hs : Integer;
+BEGIN
+  Sp := AutoSpeed;
+  if (Sp > 0) and Grounded then Sp := 0;
+  S := S + Sp;
+  Hs := HXw - S;
+  if (Hs < BACKTRACK_ZONE) and (AutoSpeed > 0) then S := S - 1;
+  if (Hs > CEG_SCR_W - BACKTRACK_ZONE) and (AutoSpeed < 0) then
+    S := S + (Hs - (CEG_SCR_W - BACKTRACK_ZONE)) DIV 2;
+  if S < 0 then S := 0;
+  if S > MAX_S then S := MAX_S;
+  Hs := HXw - S;
+  if Hs < HW_ DIV 2 + 2 then S := HXw - HW_ DIV 2 - 2
+  else if Hs > CEG_SCR_W - HW_ DIV 2 - 4 then S := HXw - (CEG_SCR_W - HW_ DIV 2 - 4);
+  if S < 0 then S := 0;
+  if S > MAX_S then S := MAX_S;
+END;
+
+{$IFDEF FRONTLINUX}
+PROCEDURE DrawPreview;
+VAR
+  Y : Integer;
+  Row : TCegRow;
+BEGIN
+  for Y := 0 to ROWS - 1 do
+  begin
+    ModelRow(Y, Row);
+    CegPutRow(Y, Row);
+  end;
+END;
+{$ENDIF}
+
+PROCEDURE Advance(Sync : Boolean);
+VAR Moved, Early : Boolean;
+BEGIN
+  MoveHeli;
+  Camera;
+  Moved := S <> OldS;
+  StreamView;
+  if Moved then ComputeFix;
+  ComposeSprite;
+  PatchBuf;
+  {$IFDEF HARDWARE}
+  { the new pair may go in during the display unless it lands on the
+    old frame's left-edge pair (camera 1 px left) }
+  Early := Moved and ((S > OldS) or (OldS - S >= 2));
+  if Sync then WaitDisplay;
+  SetStart;
+  if Early then PutFix;
+  if Sync then WaitRetrace;
+  SetPan;
+  if Moved and (OldS > S) then PutOld;
+  if Moved and not Early then PutFix;
+  BlitBuf;
+  {$ELSE}
+  if Sync then
+  begin
+    DrawPreview;
+    WaitRetrace;
+  end;
+  {$ENDIF}
+  OldS := S;
+  OldNeed := NeedFix;
+END;
+
+{$IFDEF FRONTLINUX}
+PROCEDURE LevelPPM;
+{ preview arg L: the whole level, all four themes, as HELICEG<n>.PPM }
+VAR
+  F : FILE;
+  T, Y, K, X : Integer;
+  R1, G1, B1 : TCegRow;
+  Ln : ARRAY[0..3 * LW - 1] OF Byte;
+  H : STRING;
+BEGIN
+  for T := 0 to N_THEMES - 1 do
+  begin
+    Theme := T;
+    LoadTheme;
+    Assign(F, 'HELICEG' + Chr(48 + T) + '.PPM');
+    Rewrite(F, 1);
+    H := 'P6' + #10 + '1600 184' + #10 + '255' + #10;
+    BlockWrite(F, H[1], Length(H));
+    for Y := 0 to ROWS - 1 do
+    begin
+      for K := 0 to NCH - 1 do
+      begin
+        CegSimRow(Land[K]^[Y], R1, G1, B1);
+        for X := 0 to CEG_SCR_W - 1 do
+        begin
+          Ln[3 * (K * CEG_SCR_W + X)] := R1[X];
+          Ln[3 * (K * CEG_SCR_W + X) + 1] := G1[X];
+          Ln[3 * (K * CEG_SCR_W + X) + 2] := B1[X];
+        end;
+      end;
+      BlockWrite(F, Ln, 3 * LW);
+    end;
+    Close(F);
+  end;
+  Theme := 0;
+  LoadTheme;
+END;
+{$ENDIF}
+
+{$IFDEF FRONTLINUX}
+PROCEDURE EdgeCheck;
+{ preview arg T: walk the camera right over the whole level and back
+  left in steps of 1, 2 and 3 px; at every position every visible
+  pixel from x = 2 on must show the colour the full scanline shows }
+VAR
+  Bad, Stp, N : LongInt;
+  Row : TCegRow;
+  R1, G1, B1, R2, G2, B2 : TCegRow;
+  TR, TG, TB : ARRAY[0..NCH - 1, 0..CEG_SCR_W - 1] OF Byte;
+
+  PROCEDURE Check;
+  VAR K, C, Y, X : Integer;
+  BEGIN
+    ComputeFix;
+    for Y := 0 to ROWS - 1 do
+    begin
+      for K := 0 to NCH - 1 do
+      begin
+        CegSimRow(Land[K]^[Y], R2, G2, B2);
+        for X := 0 to CEG_SCR_W - 1 do
+        begin
+          TR[K, X] := R2[X];  TG[K, X] := G2[X];  TB[K, X] := B2[X];
+        end;
+      end;
+      VisibleRow(Y, Row);
+      CegSimRow(Row, R1, G1, B1);
+      for X := 2 to CEG_SCR_W - 2 do      { x = 319: the simulator cannot see column 320 }
+      begin
+        C := S + X;
+        if (R1[X] <> TR[C DIV CEG_SCR_W, C MOD CEG_SCR_W]) or
+           (G1[X] <> TG[C DIV CEG_SCR_W, C MOD CEG_SCR_W]) or
+           (B1[X] <> TB[C DIV CEG_SCR_W, C MOD CEG_SCR_W]) then Inc(Bad);
+      end;
+    end;
+    Inc(N);
+  END;
+
+BEGIN
+  Bad := 0;  N := 0;
+  for Stp := 1 to 3 do
+  begin
+    S := 0;  TrackOk := False;
+    while S + Stp <= MAX_S do
+    begin
+      S := S + Stp;
+      if S MOD 7 = 0 then Check else ComputeFix;
+    end;
+    while S - Stp >= 0 do
+    begin
+      S := S - Stp;
+      if S MOD 7 = 0 then Check else ComputeFix;
+    end;
+  end;
+  WriteLn('HELICEG edge check: ', N, ' positions, wrong pixels at x = 2..318: ', Bad);
+END;
+{$ENDIF}
+
+PROCEDURE Verify;
+{ arg V: 400 frames forward, 300 frames return mode, autopilot }
+VAR
+  F : FILE;
+  N, Y, X : Integer;
+  Row : TCegRow;
+BEGIN
+  DoAuto := True;
+  for N := 1 to 700 do
+  begin
+    if N = 401 then AutoSpeed := SCROLL_RETURN;
+    Advance(False);
+  end;
+  Assign(F, 'HELICEG.VRM');
+  Rewrite(F, 1);
+  for Y := 0 to ROWS - 1 do
+  begin
+    {$IFDEF HARDWARE}
+    for X := 0 to CEG_SCR_W - 1 do
+    begin
+      PortW[$3CE] := ((S + X) AND 3) SHL 8 + $04;
+      Row[X] := Mem[$A000 : SCR_BASE + Word((S + X) SHR 2) + Y * BPR];
+    end;
+    {$ELSE}
+    ModelRow(Y, Row);
+    {$ENDIF}
+    BlockWrite(F, Row, CEG_SCR_W);
+  end;
+  Close(F);
+END;
+
+{$IFDEF HARDWARE}
+PROCEDURE Bench;
+CONST
+  PNAME : ARRAY[1..5] OF STRING[24] = ('stream columns         ', '+ ComputeFix           ',
+    '+ PutFix               ', '+ compose + patch      ', '+ blit                 ');
+VAR
+  F : Text;
+  N, P : Integer;
+  T : LongInt;
+
+  FUNCTION Ms(Nf : Integer) : TFloat;
+  BEGIN
+    Ms := (Ticks - T) * 54.925 / Nf;
+  END;
+
+  PROCEDURE Sync0;
+  BEGIN
+    T := Ticks;  while Ticks = T do ;
+    T := Ticks;
+  END;
+
+BEGIN
+  Assign(F, 'HELICEG.BEN');
+  Rewrite(F);
+  WriteLn(F, 'HELICEG p1e bench, no retrace wait, autopilot');
+  DoAuto := True;
+  AutoSpeed := SCROLL_NORMAL;
+  Sync0;
+  for N := 1 to 400 do Advance(False);
+  WriteLn(F, 'forward +1 px, heli      ms/frame: ', Ms(400) : 0 : 2, '  (S = ', S, ')');
+  AutoSpeed := SCROLL_RETURN;
+  Sync0;
+  for N := 1 to 190 do Advance(False);
+  WriteLn(F, 'return -2 px, heli       ms/frame: ', Ms(190) : 0 : 2, '  (S = ', S, ')');
+  AutoSpeed := 0;
+  Sync0;
+  for N := 1 to 300 do Advance(False);
+  WriteLn(F, 'camera still, heli       ms/frame: ', Ms(300) : 0 : 2);
+  Sync0;
+  for N := 1 to 10 do FullLoad;
+  WriteLn(F, 'full window load         ms      : ', Ms(10) : 0 : 2);
+  WriteLn(F, 'return -2 px, cumulative parts (ms/frame):');
+  for P := 1 to 5 do
+  begin
+    S := MAX_S;  FullLoad;  OldS := S;  ComputeFix;  OldNeed := NeedFix;
+    Sync0;
+    for N := 1 to 190 do
+    begin
+      S := S - 2;
+      StreamView;
+      if P >= 2 then ComputeFix;
+      if P >= 3 then begin PutOld;  PutFix; end;
+      if P >= 4 then begin ComposeSprite;  PatchBuf; end;
+      if P >= 5 then BlitBuf;
+      OldS := S;  OldNeed := NeedFix;
+    end;
+    WriteLn(F, '  ', PNAME[P], Ms(190) : 0 : 2);
+  end;
+  WriteLn(F, 'one frame at 70 Hz: 14.29 ms');
+  Close(F);
+  AutoSpeed := SCROLL_NORMAL;
+END;
+{$ENDIF}
+
+{ ===============================================================
+  Main
+  =============================================================== }
+{$IFDEF HARDWARE}
+VAR
+  Reg : Registers;
+{$ENDIF}
+BEGIN
+  FixOn := True;  Paused := False;  DoBench := False;  DoVerify := False;
+  Fresh := False;  DoLevel := False;  DoCheck := False;
+  for I := 1 to ParamCount do
+  begin
+    Arg := ParamStr(I);
+    if UpCase(Arg[1]) = 'B' then DoBench := True;
+    if UpCase(Arg[1]) = 'V' then DoVerify := True;
+    if UpCase(Arg[1]) = 'N' then FixOn := False;
+    if UpCase(Arg[1]) = 'R' then Fresh := True;
+    if UpCase(Arg[1]) = 'L' then DoLevel := True;
+    if UpCase(Arg[1]) = 'T' then DoCheck := True;
+  end;
+  {$IFDEF HARDWARE}
+  if MaxAvail < LongInt(SizeOf(TBg)) * NCH + 1024 then
+  begin
+    WriteLn('HELICEG: not enough memory (', LongInt(SizeOf(TBg)) * NCH,
+            ' bytes needed, ', MaxAvail, ' free)');
+    Halt;
+  end;
+  {$ENDIF}
+  for I := 0 to NCH - 1 do New(Land[I]);
+  for I := 0 to 255 do Cod[I] := CegIsCode(I);
+
+{$IFDEF HARDWARE}
+  SetVideoMode($13);
+  Reg.AX := $1130;  Reg.BX := $0300;
+  Intr($10, Reg);
+  FontSeg := Reg.ES;  FontOfs := Reg.BP;
+  ModeX;
+{$ELSE}
+  WindowTitle := 'HELICEG  heli-rescue on CEG Mode 15 (phase 1)';
+  GraphDriver := VESA;
+  GraphMode   := CEG_M_VESA_32BPP;
+  InitGraph(GraphDriver, GraphMode, '');
+  if GraphResult <> grOk then
+  begin
+    WriteLn('HELICEG: VESA 320x200 true-colour mode not available');
+    Halt;
+  end;
+{$ENDIF}
+
+  CegRastInit;
+  SetCegMode(CEG_D + EDP_ON);
+  Theme := 0;
+  LoadTheme;
+  BuildSprite;
+  FpsStr := '--';
+  AutoSpeed := SCROLL_NORMAL;
+  DoAuto := True;  IdleT := 0;  Tick := 0;
+  Grounded := False;
+  S := 0;
+  HXw := 140;  HY := 50;  Face := 0;  Rotor := 0;
+  HaveOld := False;
+  Status('HELICEG: building the level (first start only)...', '');
+  GetLevel(Fresh);
+  ShowStatus;
+
+  FullLoad;
+  {$IFDEF HARDWARE}
+  SetStart;
+  SetPan;
+  {$ENDIF}
+  KbdInstall;
+
+  {$IFDEF FRONTLINUX}
+  if DoCheck then
+  begin
+    EdgeCheck;
+    CloseGraph;
+    Halt;
+  end;
+  if DoLevel then
+  begin
+    LevelPPM;
+    CloseGraph;
+    Halt;
+  end;
+  {$ENDIF}
+  if DoVerify or DoBench then
+  begin
+    if DoVerify then Verify;
+    {$IFDEF HARDWARE}
+    if DoBench then Bench;
+    {$ENDIF}
+    SetCegMode(NO_CEG);
+    {$IFDEF HARDWARE}
+    SetVideoMode($03);
+    {$ELSE}
+    CloseGraph;
+    {$ENDIF}
+    Halt;
+  end;
+
+  {$IFDEF HARDWARE}
+  T0 := Ticks;  F0 := 0;
+  {$ENDIF}
+  repeat
+    KbdPoll;
+    if Hit(SC_F) then
+    begin
+      FixOn := not FixOn;
+      {$IFDEF HARDWARE}
+      if not FixOn then
+      begin
+        PutColumn(S);
+        PutColumn(S + 1);
+      end;
+      {$ENDIF}
+      ComputeFix;
+      {$IFDEF HARDWARE}
+      PutFix;
+      {$ENDIF}
+      ShowStatus;
+    end;
+    if Hit(SC_R) then
+    begin
+      if AutoSpeed > 0 then AutoSpeed := SCROLL_RETURN
+      else AutoSpeed := SCROLL_NORMAL;
+      ShowStatus;
+    end;
+    if Hit(SC_T) then
+    begin
+      Theme := (Theme + 1) MOD N_THEMES;
+      LoadTheme;
+      ShowStatus;
+    end;
+    if Hit(SC_SPACE) then Paused := not Paused;
+    if not Paused then
+    begin
+      I := Ord(Grounded);
+      Advance(True);
+      if Ord(Grounded) <> I then ShowStatus;
+    end
+    else
+      WaitRetrace;
+    {$IFDEF HARDWARE}
+    Inc(F0);
+    if Ticks - T0 >= 36 then
+    begin
+      Str(F0 * 18.2065 / (Ticks - T0) : 0 : 1, FpsStr);
+      ShowStatus;
+      T0 := Ticks;  F0 := 0;
+    end;
+    {$ENDIF}
+  until KeyDown[SC_ESC];
+
+  SetCegMode(NO_CEG);
+  {$IFDEF HARDWARE}
+  SetVideoMode($03);
+  {$ELSE}
+  CloseGraph;
+  {$ENDIF}
+END.

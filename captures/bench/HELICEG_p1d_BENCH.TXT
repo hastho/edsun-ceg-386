@@ -1,0 +1,6 @@
+HELICEG p1d bench, no retrace wait, autopilot
+forward +1 px, heli      ms/frame: 9.89  (S = 400)
+return -2 px, heli       ms/frame: 14.16  (S = 20)
+camera still, heli       ms/frame: 4.94
+full window load         ms      : 142.81
+one frame at 70 Hz: 14.29 ms
