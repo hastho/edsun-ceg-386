@@ -1,0 +1,6 @@
+SCROLLT v2 bench, no retrace wait
+full window load (324 columns) ms: 175.76
+speed 1 px: ms/frame 4.61  (stream 184 + fix 368 bytes)
+speed 2 px: ms/frame 6.15  (stream 368 + fix 368 bytes)
+speed 4 px: ms/frame 9.23  (stream 736 + fix 368 bytes)
+one frame at 70 Hz: 14.29 ms

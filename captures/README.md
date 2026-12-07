@@ -23,6 +23,7 @@ Names follow the command that produced them, e.g. `CEGTEXT_2C.png` is
 | `FRACTAL_v3.png`, `RAYDEMO_v3.png` | `FRACTAL A`, `RAYDEMO` with encoder v3 | no sky sawtooth, no smears, AUDIT ok |
 | `COPPER_v1.png` | COPPER (Mode D, 320x200) | per-row DPL sky, copper bars behind AA balls |
 | `WALKER_v1_ON/OFF.png` | WALKER, key F | sprite over CEG background: ON = edge repair, OFF = smears right of the figure |
+| `SCROLLT_v2_ON/OFF.png` | SCROLLT (Mode X hardware scroll), `SCROLLT` / `SCROLLT N` | ON = left-edge fix, OFF = rows starting with blend codes blend from black |
 | `cegtest_p*`, `dflt_palette`, `paltest`, `fractal`, `raydemo` | earlier demos (Sep 2026) | old encoder: sawtooth, smears, streaks |
 | `photos/IMG_5430/5431.JPEG` | CEGTEXT pages 3 and 2 | phone photos of the CRT |
 | `preview/cegtext.png` | CEGTEXT | Linux preview, not hardware |
@@ -47,3 +48,7 @@ against 14.29 ms per 70 Hz frame.
 
 `vram/COPPER_HW_v1`, `vram/WALKER_HW_v1` (`COPPER D`, `WALKER D`, first
 version): byte-identical to DOSBox.
+
+`bench/SCROLLT_v2_BENCH.TXT` (`SCROLLT B`): 4.61 / 6.15 / 9.23 ms per frame at
+1 / 2 / 4 px, full window load 176 ms.  `vram/SCROLLT_HW_v2` (`SCROLLT V`,
+visible window after 500 frames at 2 px): byte-identical to the preview.

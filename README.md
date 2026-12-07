@@ -234,6 +234,7 @@ without any surviving copy of the original Panacea DLD to reference.
 | `FRACTAL.PAS` | Mandelbrot set + raytraced spheres: CEG image colour-transition demo |
 | `COPPER.PAS` | Amiga-style copper sky: per-row DPL palette reload, moving bars behind AA balls |
 | `WALKER.PAS` | Adventure-style scene: walking sprite over a CEG background with local run repair |
+| `SCROLLT.PAS` | Mode X hardware scroll test: pre-encoded landscape, left-edge fix, split-screen status |
 | `art.htm` | c't 11/91 article by Achim Kalwa — primary technical reference |
 | `ceg-pc-mag.md` | PC Magazine Feb 12, 1991 preview — only known period product review |
 
@@ -389,6 +390,32 @@ position-dependent edge repair.
 
 **Command line:** `COPPER [B|D]`, `WALKER [B|D|S|T]` (`S`: span test file,
 `T`: preview repair check).
+
+### SCROLLT — hardware scrolling with CEG
+
+Groundwork for a side-scrolling game (a port of heli-rescue).  Redrawing
+320x200 over ISA takes 100+ ms, so the screen must scroll in hardware:
+Mode X (mode 13h unchained, 128 bytes per plane row), the VGA start address
+moves the window in 4-px steps and pel panning adds 1..3 px.  Each frame
+writes only the new columns at the right edge; the status lines are a split
+screen (line compare) and stay put.  The 960-px landscape is encoded once and
+cached in `SCROLLT.LND` (rendering it takes ~43 s on the 386).
+
+**Measured on the 386:** CEG decodes Mode X normally (69.8 fps, VRAM
+read-back identical to the preview).  A scanline that starts with blend codes
+blends from black: the chip clears its colour pair at the start of every
+line.  So once a run's [P][Q] pair has scrolled off the left edge, the rest of
+the run goes dark.  The fix: a per-row tracker of the chip state writes the
+pair into the first two visible columns (368 bytes per frame).
+
+| Speed | ms per frame on the 386 |
+|---|---|
+| 1 px | 4.6 |
+| 2 px | 6.2 |
+| 4 px | 9.2 |
+
+**Command line:** `SCROLLT [B|V|N|R]` (benchmark, VRAM verify, fix off,
+re-render).  Keys: `F` fix, `1 2 4` speed, `Space`, `Esc`.
 
 ---
 

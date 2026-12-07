@@ -55,6 +55,20 @@ guess (Mode D model) -- only the real screen answers the questions.
 A phone photo of pages 1 and 2 helps if the capture device does not
 handle 800x600.
 
+SCROLLT (hardware scroll test, Mode 15, Mode X 320x200)
+-------------------------------------------------------
+Scrolls a pre-encoded landscape with the VGA start address and pel
+panning; only the new columns at the right edge are written.  The
+status lines are a split screen and stay put.
+Keys: F left-edge fix on/off, 1 2 4 speed in pixels per frame,
+Space pause, Esc.  Args: V verify (writes SCROLLT.VRM), B benchmark
+(writes SCROLLT.BEN), N start with the fix off.
+Build: in GO.BAT.  Run: CAPSCRL.BAT, save SCROLLT_ON.PNG and
+SCROLLT_OFF.PNG, bring back SCROLLT.VRM and SCROLLT.BEN.
+Look at: whether the picture scrolls smoothly at all (Mode X with CEG),
+and with the fix off what the left screen edge shows: the preview
+assumes the chip starts each scanline from black.
+
 COPPER and WALKER (CEG showcase, Mode 15, 320x200)
 -------------------------------------------------
 COPPER: Amiga-style copper sky.  Every row ends with a 5-pixel palette
