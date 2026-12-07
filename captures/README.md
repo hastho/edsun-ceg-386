@@ -24,6 +24,7 @@ Names follow the command that produced them, e.g. `CEGTEXT_2C.png` is
 | `COPPER_v1.png` | COPPER (Mode D, 320x200) | per-row DPL sky, copper bars behind AA balls |
 | `WALKER_v1_ON/OFF.png` | WALKER, key F | sprite over CEG background: ON = edge repair, OFF = smears right of the figure |
 | `SCROLLT_v2_ON/OFF.png` | SCROLLT (Mode X hardware scroll), `SCROLLT` / `SCROLLT N` | ON = left-edge fix, OFF = rows starting with blend codes blend from black |
+| `HELIT_v2.png` | HELIT (helicopter over Mode X scroll, autopilot) | v2: dark patch top left = left-edge fix written too late (fixed in v3) |
 | `cegtest_p*`, `dflt_palette`, `paltest`, `fractal`, `raydemo` | earlier demos (Sep 2026) | old encoder: sawtooth, smears, streaks |
 | `photos/IMG_5430/5431.JPEG` | CEGTEXT pages 3 and 2 | phone photos of the CRT |
 | `preview/cegtext.png` | CEGTEXT | Linux preview, not hardware |
@@ -52,3 +53,8 @@ version): byte-identical to DOSBox.
 `bench/SCROLLT_v2_BENCH.TXT` (`SCROLLT B`): 4.61 / 6.15 / 9.23 ms per frame at
 1 / 2 / 4 px, full window load 176 ms.  `vram/SCROLLT_HW_v2` (`SCROLLT V`,
 visible window after 500 frames at 2 px): byte-identical to the preview.
+
+`bench/HELIT_v3_BENCH.TXT` (`HELIT B`): scroll only 4.94, scroll + helicopter
+9.89 ms per frame at 1 px (sprite buffer 2.53, VRAM write 2.31), 11.53 at 2 px.
+`vram/HELIT_HW_v2` (`HELIT V`, 500 frames autopilot): byte-identical to DOSBox
+and to the preview with the same landscape file.

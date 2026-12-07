@@ -1,0 +1,7 @@
+HELIT v3 bench, 500 frames, no retrace wait, autopilot
+scroll only, speed 1    ms/frame: 4.94
+scroll + heli, speed 1  ms/frame: 9.89
+  compose (before retrace)      : 2.53
+  blit (26 x 12 bytes)        : 2.31
+scroll + heli, speed 2  ms/frame: 11.53
+one frame at 70 Hz: 14.29 ms

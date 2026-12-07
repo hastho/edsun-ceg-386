@@ -235,6 +235,7 @@ without any surviving copy of the original Panacea DLD to reference.
 | `COPPER.PAS` | Amiga-style copper sky: per-row DPL palette reload, moving bars behind AA balls |
 | `WALKER.PAS` | Adventure-style scene: walking sprite over a CEG background with local run repair |
 | `SCROLLT.PAS` | Mode X hardware scroll test: pre-encoded landscape, left-edge fix, split-screen status |
+| `HELIT.PAS` | Helicopter sprite over the hardware-scrolled CEG landscape (heli-rescue groundwork) |
 | `art.htm` | c't 11/91 article by Achim Kalwa — primary technical reference |
 | `ceg-pc-mag.md` | PC Magazine Feb 12, 1991 preview — only known period product review |
 
@@ -416,6 +417,24 @@ pair into the first two visible columns (368 bytes per frame).
 
 **Command line:** `SCROLLT [B|V|N|R]` (benchmark, VRAM verify, fix off,
 re-render).  Keys: `F` fix, `1 2 4` speed, `Space`, `Esc`.
+
+### HELIT — a sprite over the scrolling landscape
+
+A 24x12 helicopter (after heli-rescue's) flies over SCROLLT's landscape at
+1 px per frame; arrow keys or W A S D through an INT 9 handler, autopilot after
+5 s.  The landscape is encoded in 32-px blocks, so no blend run is longer than
+32 px.  Each frame one buffer covers the old and the new box: background
+(erases the old helicopter), the new helicopter, clear pixels as the nearest
+solid of what the background showed, and the right-hand run's [A][B] pair
+again where blend codes follow.  The chip state is simulated from the block
+start (assembler).  In the preview check nothing outside the box changes
+except the two set-up pixels right of it and sometimes the pixel left of it.
+
+On the 386: ~70 fps, 9.9 ms per frame at 1 px (sprite buffer 2.5 ms, VRAM
+write 2.3 ms).  Writing the helicopter takes longer than the vertical blank,
+so the left-edge pair is written during the display period (harmless: the old
+frame shows two solids of the new pair) and the helicopter row by row.
+`HELIT [B|V|N|R]`.
 
 ---
 

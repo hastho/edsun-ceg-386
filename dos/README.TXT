@@ -55,6 +55,19 @@ guess (Mode D model) -- only the real screen answers the questions.
 A phone photo of pages 1 and 2 helps if the capture device does not
 handle 800x600.
 
+HELIT (helicopter over hardware scrolling, Mode 15, Mode X 320x200)
+-------------------------------------------------------------------
+SCROLLT's landscape at 1 px per frame with a 24x12 helicopter.  Each
+frame one buffer erases the old position, draws the new one and
+repairs the blend runs around it.
+Keys: arrows or W A S D fly (autopilot after 5 s without input),
+1 2 4 speed, F left-edge fix, Space pause, Esc.
+Args: V verify (HELIT.VRM), B benchmark (HELIT.BEN), N fix off,
+R re-render the landscape.
+Build: in GO.BAT.  Run: CAPHELI.BAT, save HELIT.PNG, bring back
+HELIT.VRM and HELIT.BEN.  The first start computes the landscape
+(about 45 s) and saves it to HELIT.LND.
+
 SCROLLT (hardware scroll test, Mode 15, Mode X 320x200)
 -------------------------------------------------------
 Scrolls a pre-encoded landscape with the VGA start address and pel

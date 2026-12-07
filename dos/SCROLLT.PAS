@@ -213,7 +213,8 @@ PROCEDURE GetLand(Fresh : Boolean);
   ~43 s on the 386, loading it about a second.  Arg R re-renders. }
 VAR
   F : FILE;
-  K, Res : Integer;
+  K : Integer;
+  Res : Word;
   Ok : Boolean;
 BEGIN
   Ok := False;
@@ -516,7 +517,7 @@ VAR T, U : STRING;
 BEGIN
   Str(Speed, U);
   if FixOn then T := 'fix ON ' else T := 'fix OFF';
-  Status('SCROLLT v3 fps ' + FpsStr + '  speed ' + U + '  ' + T,
+  Status('SCROLLT v4 fps ' + FpsStr + '  speed ' + U + '  ' + T,
          'F=edge fix 1 2 4=speed Space Esc');
 END;
 
@@ -617,7 +618,7 @@ VAR
 BEGIN
   Assign(F, 'SCROLLT.BEN');
   Rewrite(F);
-  WriteLn(F, 'SCROLLT v3 bench, no retrace wait');
+  WriteLn(F, 'SCROLLT v4 bench, no retrace wait');
   T := Ticks;  while Ticks = T do ;
   T := Ticks;
   for N := 1 to 10 do FullLoad;
