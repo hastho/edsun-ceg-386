@@ -55,6 +55,20 @@ guess (Mode D model) -- only the real screen answers the questions.
 A phone photo of pages 1 and 2 helps if the capture device does not
 handle 800x600.
 
+COPPER and WALKER (CEG showcase, Mode 15, 320x200)
+-------------------------------------------------
+COPPER: Amiga-style copper sky.  Every row ends with a 5-pixel palette
+load that gives the sky its own 24-bit colour; three anti-aliased balls
+blend against it.  Per frame only 552 bytes are rewritten.
+Keys: B bars, V avoid data values 191..223 (press it if rows glitch),
+Space pause, Esc.
+WALKER: a figure walking over a CEG-blended landscape; each frame
+repairs only the blend runs it touches.  Keys: F repair on/off,
+Space pause, Esc.
+Build: in GO.BAT.  Run: CAPSHOW.BAT, save COPPER.PNG, WALKER_ON.PNG,
+WALKER_OFF.PNG, bring back COPPER.VRM and WALKER.VRM.  Please note the
+fps both demos show.
+
 FRACTAL / RAYDEMO encoder v3 (CEGRASTR.INC, measured Mode D rules)
 -----------------------------------------------------------------
 Build: in GO.BAT.  Run: CAPFRAY.BAT, save FRACTAL_V3.PNG and

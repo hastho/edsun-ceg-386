@@ -57,7 +57,7 @@ CONST
 PROCEDURE LoadTestPalette;
 VAR
   I : Integer;
-  T : Real;
+  T : Double;
   R, G, B : Byte;
 BEGIN
   for I := 0 to RAMP_N - 1 do

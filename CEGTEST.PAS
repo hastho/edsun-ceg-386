@@ -124,7 +124,7 @@ PROCEDURE Pattern1_HorizRamp;
   visible regardless of monitor/camera brightness. }
 VAR
   X, Y : Integer;
-  Ratio : Real;
+  Ratio : Double;
 BEGIN
   for Y := 0 to DRAW_H - 1 do
   begin
@@ -263,8 +263,8 @@ PROCEDURE Pattern5_DiagRamp;
   proper 2-pixel setup at each run boundary. }
 VAR
   X, Y : Integer;
-  Ratio : Real;
-  RowOff : Real;
+  Ratio : Double;
+  RowOff : Double;
   DX, DY : Integer;
   Cx, Cy : Integer;
   XLeft, XRight : Integer;
@@ -361,10 +361,10 @@ PROCEDURE Pattern6_RefVsBlend;
 VAR
   X, Y, I, PX : Integer;
   Lo      : Integer;
-  Frac    : Real;
-  PosF    : Real;
+  Frac    : Double;
+  PosF    : Double;
   LowIdx  : ARRAY[0..SCR_W - 1] OF Integer;
-  Fracs   : ARRAY[0..SCR_W - 1] OF Real;
+  Fracs   : ARRAY[0..SCR_W - 1] OF Double;
 BEGIN
   { Top half: 16 solid reference bands }
   for I := 0 to 15 do
@@ -451,9 +451,9 @@ CONST
 VAR
   X, Y, PX, Lo : Integer;
   R6, G6, B6 : Byte;
-  PosF   : Real;
+  PosF   : Double;
   LowIdx : ARRAY[0..SCR_W - 1] OF Integer;
-  Fracs  : ARRAY[0..SCR_W - 1] OF Real;
+  Fracs  : ARRAY[0..SCR_W - 1] OF Double;
   RunStart, RunEnd : Integer;
 BEGIN
   SetCegMode(CEG_D + EDP_ON);   { Mode 15: Advanced-8 + DPL }
@@ -535,7 +535,7 @@ END;
    ------------------------------------------------------------------ }
 VAR
   G_LowIdx : ARRAY[0..SCR_W - 1] OF Integer;
-  G_Fracs  : ARRAY[0..SCR_W - 1] OF Real;
+  G_Fracs  : ARRAY[0..SCR_W - 1] OF Double;
 
 PROCEDURE V2EncodeRow(Y : Integer);
 CONST
@@ -612,7 +612,7 @@ PROCEDURE Pattern9_LongRuns;
 VAR
   X, Y, I : Integer;
   Lo : Integer;
-  PosF : Real;
+  PosF : Double;
 BEGIN
   SetCegMode(CEG_D + EDP_ON);
   for Y := 0 to DRAW_H - 1 do
@@ -641,7 +641,7 @@ PROCEDURE Pattern10_ShortRuns;
    a smooth FRACTAL area would show with the v2 encoder. }
 VAR
   X, Y : Integer;
-  PosF : Real;
+  PosF : Double;
 BEGIN
   SetCegMode(CEG_D + EDP_ON);
   for Y := 0 to DRAW_H - 1 do
@@ -665,7 +665,7 @@ PROCEDURE Pattern11_RefVsV2;
    Direct visual comparison of color accuracy. }
 VAR
   X, Y, I : Integer;
-  PosF : Real;
+  PosF : Double;
 BEGIN
   SetCegMode(CEG_D + EDP_ON);
 

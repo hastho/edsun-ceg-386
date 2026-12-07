@@ -714,7 +714,7 @@ END;
 
   Clamps Ratio to [0.0..1.0] before mapping.
 ---------------------------------------------------------------}
-FUNCTION CegModeDCode(Ratio : Real) : Integer;
+FUNCTION CegModeDCode(Ratio : Double) : Integer;
 { Advanced-8: B (new) fraction 0..1 -> nearest blend code 192..223.
   B fraction of code C is (224 - C)/32 [DS, HW-confirmed]. }
 VAR
@@ -727,7 +727,7 @@ BEGIN
   CegModeDCode := Code;
 END;
 
-PROCEDURE CegBlendPixel(X, Y : Integer; Ratio : Real);
+PROCEDURE CegBlendPixel(X, Y : Integer; Ratio : Double);
 {$IFDEF HARDWARE}
 VAR
   Code : Integer;
@@ -940,8 +940,8 @@ PROCEDURE CegHLine(X1, X2, Y : Word; C1, C2 : Byte);
 VAR
   X    : Word;
   Len  : Integer;
-  Step : Real;
-  Mix  : Real;
+  Step : Double;
+  Mix  : Double;
   Tmp  : Word;
 BEGIN
   CegOldColor := C1;   { Color A = background / left colour  }
@@ -1019,7 +1019,7 @@ VAR
   DX, DY  : Integer;
   SX, SY  : Integer;
   Err, E2 : Integer;
-  Blend   : Real;
+  Blend   : Double;
   DivB    : Integer;
 BEGIN
   { C1 = foreground (Color B / "new"), C2 = background (Color A / "old") }

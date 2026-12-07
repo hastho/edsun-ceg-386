@@ -1,0 +1,4 @@
+COPPER v4 bench, 500 frames, no retrace wait
+colours ms/frame: 3.08
+colours + VRAM ms/frame: 5.16
+one frame at 70 Hz: 14.29 ms

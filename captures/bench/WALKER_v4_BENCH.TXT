@@ -1,0 +1,4 @@
+WALKER v4 bench, 500 frames, no retrace wait
+compose ms/frame: 4.83
+VRAM    ms/frame: 2.75
+one frame at 70 Hz: 14.29 ms

@@ -21,6 +21,8 @@ Names follow the command that produced them, e.g. `CEGTEXT_2C.png` is
 | `WIRE3D_v2_T.png` | `WIRE3D`, key T | in-demo timing line (aliased) |
 | `CEGTESTD_*` | CEGTESTD (Mode D, 320x200) | 1 = DPL / palette value range, 2 = pair rules, 3/3B = CEG OFF calibration |
 | `FRACTAL_v3.png`, `RAYDEMO_v3.png` | `FRACTAL A`, `RAYDEMO` with encoder v3 | no sky sawtooth, no smears, AUDIT ok |
+| `COPPER_v1.png` | COPPER (Mode D, 320x200) | per-row DPL sky, copper bars behind AA balls |
+| `WALKER_v1_ON/OFF.png` | WALKER, key F | sprite over CEG background: ON = edge repair, OFF = smears right of the figure |
 | `cegtest_p*`, `dflt_palette`, `paltest`, `fractal`, `raydemo` | earlier demos (Sep 2026) | old encoder: sawtooth, smears, streaks |
 | `photos/IMG_5430/5431.JPEG` | CEGTEXT pages 3 and 2 | phone photos of the CRT |
 | `preview/cegtext.png` | CEGTEXT | Linux preview, not hardware |
@@ -39,3 +41,9 @@ in 400 bytes (FPU rounding moves a few run boundaries by one pixel).
 `WIRE3D_v1_BENCH_I.TXT` (IIT detected) and `_N` (387 paths only),
 from WIRE3D with the original Pascal pixel code (µs per frame);
 `WIRE3D_v2_BENCH.TXT` with the assembler drawing and the VRAM copy.
+`COPPER_v4_BENCH.TXT`, `WALKER_v4_BENCH.TXT` (`COPPER B`, `WALKER B`, ms per
+frame without retrace wait): COPPER 5.16, WALKER 4.83 compose + 2.75 VRAM,
+against 14.29 ms per 70 Hz frame.
+
+`vram/COPPER_HW_v1`, `vram/WALKER_HW_v1` (`COPPER D`, `WALKER D`, first
+version): byte-identical to DOSBox.

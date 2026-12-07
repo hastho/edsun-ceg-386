@@ -232,6 +232,8 @@ without any surviving copy of the original Panacea DLD to reference.
 | `ACADCEG.PAS` | AutoCAD R10-style CAD demo: shaft support bracket, `A` toggles CEG |
 | `MYSTIFY.PAS` | Bouncing-line screensaver with left=aliased / right=CEG split |
 | `FRACTAL.PAS` | Mandelbrot set + raytraced spheres: CEG image colour-transition demo |
+| `COPPER.PAS` | Amiga-style copper sky: per-row DPL palette reload, moving bars behind AA balls |
+| `WALKER.PAS` | Adventure-style scene: walking sprite over a CEG background with local run repair |
 | `art.htm` | c't 11/91 article by Achim Kalwa — primary technical reference |
 | `ceg-pc-mag.md` | PC Magazine Feb 12, 1991 preview — only known period product review |
 
@@ -355,6 +357,38 @@ the 8-bit palette, which a plain VGA DAC cannot store (6-bit).
 the encoded rows to `FRACTAL.VRM` / `RAYDEMO.VRM` and quits; `span` sets the
 maximum P–Q distance (default 2).  FRACTAL keys: `+`/`-` zoom, `4 6 8 2` pan,
 `A` VRAM audit, `I` ramp strip, `M`/`R` redraw, `Esc` quit.
+
+### COPPER and WALKER — showcase scenes
+
+`COPPER.PAS` ends every scanline with a 5-pixel DPL that gives the next row's
+sky its own 8-bit colour; three copper bars sweep through it, and the
+anti-aliased ball edges blend against the sky entry, so they stay smooth while
+the bars pass behind them without rewriting a ball pixel.  A frame rewrites
+only the DPL colour bytes of rows that changed.  Data bytes 191..223 inside a
+DPL work on the hardware (key `V` avoids them anyway).
+
+`WALKER.PAS` walks a 12x24 (2x scaled) figure over a pre-encoded landscape.
+Because every blend run carries its own two set-up pixels, the figure's damage
+stays local: inside its box transparent pixels take the nearest solid colour,
+and the set-up pair of the run to its right is rewritten (precomputed per
+row and x).  Key `F` switches the repair off to show the smears it prevents.
+All sprite rows are composed before the retrace and written after it.
+
+Speed on the 386 (`X B`, ms per frame, 14.29 ms = one 70 Hz frame):
+
+| Version | COPPER | WALKER compose + VRAM |
+|---|---|---|
+| v1 (float maths per frame, per-pixel calls) | ~116 (8.6 fps) | ~99 (10.1 fps) |
+| v2 (tables) | 12.4 | 21.1 + 2.8 |
+| v3 (only changed rows, span compose with asm overlay) | 5.2 | 9.7 + 2.8 |
+| v4 (incremental status line, precomputed edge repair) | 5.2 | 4.8 + 2.8 |
+
+The 386 runs this code about 3x slower than DOSBox at 10,000 cycles.  v3 still
+dropped frames: the full status-line redraw every 2 s and WALKER's
+position-dependent edge repair.
+
+**Command line:** `COPPER [B|D]`, `WALKER [B|D|S|T]` (`S`: span test file,
+`T`: preview repair check).
 
 ---
 

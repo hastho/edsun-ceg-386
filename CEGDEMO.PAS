@@ -441,13 +441,13 @@ CONST
   R   = 12;
 VAR
   X   : Integer;
-  T   : Real;
+  T   : Double;
   R8, G8, B8 : Byte;
   Pidx : Byte;
   Row  : Integer;
   DX, DY : Integer;
-  Dist   : Real;
-  Blend  : Real;
+  Dist   : Double;
+  Blend  : Double;
 BEGIN
   { EDP ramp label }
   T1(BX1, Y0, '3. EDP ramp (top=16col, bot=smooth):', C_HEAD);

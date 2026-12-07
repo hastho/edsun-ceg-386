@@ -98,7 +98,7 @@ VAR
   Ticks   : LongInt;
   Arg     : STRING;
   Ch      : Char;
-  ErrSum  : Real;
+  ErrSum  : Double;
   ErrN, ErrBig : LongInt;
   {$IFDEF FRONTLINUX}
   GraphDriver, GraphMode : Integer;
@@ -147,7 +147,7 @@ FUNCTION EBest(L : Byte) : Byte;
 { code whose white share (in light) is nearest to L/255 }
 VAR
   C, Best : Integer;
-  W, D, BD : Real;
+  W, D, BD : Double;
 BEGIN
   Best := 15;
   BD := 9.0;
@@ -360,7 +360,7 @@ PROCEDURE MeasureRow;
 {$IFDEF FRONTLINUX}
 VAR
   X : Integer;
-  D : Real;
+  D : Double;
 {$ENDIF}
 BEGIN
   {$IFDEF FRONTLINUX}

@@ -192,16 +192,34 @@ END;
   --------------------------------------------------------------- }
 {$IFDEF FRONTLINUX}
 PROCEDURE CegSimRow(VAR Row : TCegRow; VAR OR_, OG, OB : TCegRow);
+{ measured Mode 15 rules; a DPL sequence (191, R, G, B, index) loads
+  8-bit values into CegR8/G8/B8 (it persists, as in the DAC) and its
+  5 pixels show the previous output }
 VAR
-  X, V, A, B, PrevR, PrevG, PrevB : Integer;
+  X, V, A, B, PrevR, PrevG, PrevB, Dpl, DR, DG, DB : Integer;
   PrevSolid : Boolean;
 BEGIN
-  A := 0;  B := 0;  PrevSolid := False;
+  A := 0;  B := 0;  PrevSolid := False;  Dpl := 0;
+  DR := 0;  DG := 0;  DB := 0;
   PrevR := 0;  PrevG := 0;  PrevB := 0;
   for X := 0 to CEG_SCR_W - 1 do
   begin
     V := Row[X];
-    if (V >= 192) and (V <= 223) then
+    if (Dpl > 0) or (V = 191) then
+    begin
+      case Dpl of
+        0: Dpl := 5;
+        4: DR := V;
+        3: DG := V;
+        2: DB := V;
+        1: begin
+             CegR8[V] := DR;  CegG8[V] := DG;  CegB8[V] := DB;
+           end;
+      end;
+      Dec(Dpl);
+      OR_[X] := PrevR;  OG[X] := PrevG;  OB[X] := PrevB;
+    end
+    else if (V >= 192) and (V <= 223) then
     begin
       OR_[X] := (CegR8[B] * (224 - V) + CegR8[A] * (V - 192) + 16) DIV 32;
       OG[X]  := (CegG8[B] * (224 - V) + CegG8[A] * (V - 192) + 16) DIV 32;
@@ -245,6 +263,32 @@ BEGIN
   {$ENDIF}
 END;
 
+PROCEDURE CegPutSpan(Y : Integer; VAR Row : TCegRow; X0, X1 : Integer);
+{ write Row[X0..X1] only.  The preview still simulates the whole row
+  (each pixel depends on everything to its left). }
+{$IFDEF FRONTLINUX}
+VAR
+  X : Integer;
+  OR_, OG, OB : TCegRow;
+{$ENDIF}
+BEGIN
+  if X0 < 0 then X0 := 0;
+  if X1 > CEG_SCR_W - 1 then X1 := CEG_SCR_W - 1;
+  if X1 < X0 then Exit;
+  {$IFDEF HARDWARE}
+  Move(Row[X0], Mem[$A000 : Word(Y) * CEG_SCR_W + X0], X1 - X0 + 1);
+  {$ELSE}
+  CegSimRow(Row, OR_, OG, OB);
+  for X := X0 to X1 do
+    PutPixel(X, Y, CegPackColor(OR_[X], OG[X], OB[X]));
+  {$ENDIF}
+END;
+
+FUNCTION CegIsCode(V : Byte) : Boolean;
+BEGIN
+  CegIsCode := (V >= 192) and (V <= 223);
+END;
+
 { ---------------------------------------------------------------
   CegEncodeRow -- encode one scanline and write it.
   Requires SetCegMode(CEG_D + EDP_ON) (Mode 15, as measured) or
@@ -258,23 +302,19 @@ BEGIN
   CegCeil := T;
 END;
 
-PROCEDURE CegEncodeRow(PY : Integer; VAR Pos : TPosRow);
+PROCEDURE CegEncodeRange(VAR Pos : TPosRow; VAR Row : TCegRow;
+                         X0, X1 : Integer);
+{ encode Pos[X0..X1] into Row[X0..X1]; runs never cross X1 }
 VAR
-  Row : TCegRow;
   X, S, E, Lo, Hi, NLo, NHi, P, Q, Code : Integer;
   Mn, Mx, NMn, NMx, D0, Span, F : TFloat;
   Ok : Boolean;
-  {$IFDEF FRONTLINUX}
-  OR_, OG, OB : TCegRow;
-  K, L0, NE : Integer;
-  Fr, IR, IG, IB, Er : TFloat;
-  {$ENDIF}
 BEGIN
-  for X := 0 to CEG_SCR_W - 1 do
+  for X := X0 to X1 do
     if Pos[X] > CEG_RAMP_LAST then Pos[X] := CEG_RAMP_LAST;
 
-  X := 0;
-  while X < CEG_SCR_W do
+  X := X0;
+  while X <= X1 do
   begin
     if Pos[X] < 0.0 then
     begin
@@ -290,7 +330,7 @@ BEGIN
       Mn := Pos[X];  Mx := Pos[X];
       Lo := Trunc(Mn);  Hi := CegCeil(Mx);
       Ok := True;
-      while Ok and (E + 1 < CEG_SCR_W) do
+      while Ok and (E + 1 <= X1) do
       begin
         if Pos[E + 1] < 0.0 then
           Ok := False
@@ -346,7 +386,23 @@ BEGIN
       X := E + 1;
     end;
   end;
+END;
 
+PROCEDURE CegEncodeRowTo(VAR Pos : TPosRow; VAR Row : TCegRow);
+BEGIN
+  CegEncodeRange(Pos, Row, 0, CEG_SCR_W - 1);
+END;
+
+PROCEDURE CegEncodeRow(PY : Integer; VAR Pos : TPosRow);
+VAR
+  Row : TCegRow;
+  {$IFDEF FRONTLINUX}
+  OR_, OG, OB : TCegRow;
+  K, L0, NE : Integer;
+  Fr, IR, IG, IB, Er : TFloat;
+  {$ENDIF}
+BEGIN
+  CegEncodeRange(Pos, Row, 0, CEG_SCR_W - 1);
   CegPutRow(PY, Row);
 
   {$IFDEF FRONTLINUX}

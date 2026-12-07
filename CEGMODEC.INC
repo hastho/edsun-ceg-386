@@ -32,24 +32,24 @@ TYPE
 VAR
   CmcOut  : TRowC;
   {$IFDEF FRONTLINUX}
-  CmcLin  : ARRAY[0..255] OF Real;  { (v/255)^gamma }
+  CmcLin  : ARRAY[0..255] OF Double;  { (v/255)^gamma }
   CmcInit : Boolean;
   {$ENDIF}
 
-FUNCTION CmcShareA(C : Byte) : Real;
+FUNCTION CmcShareA(C : Byte) : Double;
 { A share of code C (8..15) in linear light }
 BEGIN
   CmcShareA := (2 * (C - 8) + 1) / 16.0;
 END;
 
-FUNCTION CmcLight(V : Byte) : Real;
+FUNCTION CmcLight(V : Byte) : Double;
 { DAC value (0..255) -> linear light (0..1), gamma 2.5 }
 BEGIN
   if V = 0 then CmcLight := 0.0
   else CmcLight := Exp(CMC_GAMMA * Ln(V / 255.0));
 END;
 
-FUNCTION CmcVolt(L : Real) : Byte;
+FUNCTION CmcVolt(L : Double) : Byte;
 { linear light (0..1) -> DAC value (0..255) }
 BEGIN
   if L <= 0.0 then CmcVolt := 0
@@ -164,7 +164,7 @@ VAR
   LastSolid : Boolean;
   OR_, OG, OB : Byte;            { output of the current pixel  }
   PR, PG, PB : Byte;             { output of the previous pixel }
-  Sh : Real;
+  Sh : Double;
 {$ENDIF}
 BEGIN
   {$IFDEF HARDWARE}
