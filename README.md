@@ -122,6 +122,16 @@ junctions on one scanline fight over the single colour pair, and CEG
 writes about three times as many pixels, so it costs frame rate: the
 same trade-off as in ACADCEG.
 
+Round 2 on the 386 (assembler drawing, µs per frame): clear + draw
+aliased 115,952 (was 315,818), CEG 476,016; copy of the ball
+rectangle to VRAM 70,617; transforms Q14 42,984, 387 5,176, F4X4
+3,409.  A whole frame takes about 190 ms aliased (about 5 fps)
+against about 550 ms with CEG; F4X4 saves 1.8 ms, about 1 % of an
+aliased frame.  The VRAM read-back is byte-identical to the preview.
+On the CRT the CEG ball is smooth but bold (lines 2-3 px wide); the
+aliased ball is crisper, except that dark blue lines break into dots,
+which CEG does make more visible.  Captures: `captures/WIRE3D_v2_*`.
+
 **Correction:** earlier versions of this README, `MYSTIFY.PAS` and
 `RAYDEMO.PAS` used `DB $DB,$E0/$E1/$E2` as FSBP0/1/2.  Those bytes are
 FENI, FDISI and FNCLEX, which a 387 executes as no-ops (FNCLEX clears

@@ -17,6 +17,8 @@ Names follow the command that produced them, e.g. `CEGTEXT_2C.png` is
 | `CEGTXTC_*` | CEGTXTC (800x600 mono) | C = CEG, G = 16 greys, A = 1-bit |
 | `ACADCEG_*` | ACADCEG (Mode C, 640x480) | A = aliased, C = CEG; T = Z140 T12, 2 = Z200 T33; L = thin codes; B = benchmark rounds 1-3 (`ACADGEG_C.png`: early CEG capture, name as saved) |
 | `WIRE3D_v1_CEG.png` | WIRE3D with the old CEG line code | doubled steep lines, dotted shallow lines |
+| `WIRE3D_v2_SC/SA.png` | `WIRE3D S` / `WIRE3D A S` (still ball, asm drawing) | SC = new CEG lines (smooth, 2-3 px wide), SA = aliased |
+| `WIRE3D_v2_T.png` | `WIRE3D`, key T | in-demo timing line (aliased) |
 | `cegtest_p*`, `dflt_palette`, `paltest`, `fractal`, `raydemo` | earlier demos (Sep 2026) | |
 | `photos/IMG_5430/5431.JPEG` | CEGTEXT pages 3 and 2 | phone photos of the CRT |
 | `preview/cegtext.png` | CEGTEXT | Linux preview, not hardware |
@@ -25,8 +27,10 @@ Names follow the command that produced them, e.g. `CEGTEXT_2C.png` is
 386, used for byte-for-byte checks against the preview:
 `CEGTEXT_1C_HW_v1` (`CEGTEXT 1 C D`), `CEGTESTC_HW` (`CEGTESTC 1 D`),
 `ACADCEG_HW_round1` (`ACADCEG C Z140 T12 D`, light-linear) and
-`ACADCEG_HW_round3` (same view, thin codes).
+`ACADCEG_HW_round3` (same view, thin codes) and `WIRE3D_HW_v2`
+(`WIRE3D D`, still ball, new CEG lines; byte-identical to the preview).
 
 `bench/` holds benchmark text files written on the 386:
 `WIRE3D_v1_BENCH_I.TXT` (IIT detected) and `_N` (387 paths only),
-from WIRE3D with the original Pascal pixel code (µs per frame).
+from WIRE3D with the original Pascal pixel code (µs per frame);
+`WIRE3D_v2_BENCH.TXT` with the assembler drawing and the VRAM copy.
