@@ -1,0 +1,1 @@
+HELICEG p2 main loop: 1400 pictures, 2870 logic steps, 40.9 s, timer 41.0 s

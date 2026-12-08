@@ -65,3 +65,11 @@ fixed in p1e).  `bench/HELICEG_p1d_BENCH.TXT`, `bench/HELICEG_p1e_BENCH.TXT`
 (`HELICEG B`): return mode 14.16 → 11.56 ms per frame.
 `vram/HELICEG_HW_p1d` (`HELICEG V`, level computed on the 386): differs from
 the preview in 23 bytes at mountain edges (IIT FPU rounding).
+
+`HELICEG_p2b.png`: phase 2 in play at 35 fps (bomb, bullets, explosion, gun,
+civilians).  `bench/HELICEG_p2_BENCH.TXT` (`HELICEG B`, full fire): 23.3 ms
+forward, 25.2 ms return, 19.2 ms still, of which 13.2 ms composing.
+`bench/HELICEG_p2b_FPS.TXT` (`HELICEG X`, 35 fps cap): 1400 pictures in
+40.9 s = 34.2 fps under constant full fire, 70.1 logic steps per second.
+`vram/HELICEG_HW_p2` (`HELICEG V`): the same 23 bytes as p1d differ from the
+preview; all sprites, repairs and left edges match.

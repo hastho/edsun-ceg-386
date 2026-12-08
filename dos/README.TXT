@@ -55,16 +55,20 @@ guess (Mode D model) -- only the real screen answers the questions.
 A phone photo of pages 1 and 2 helps if the capture device does not
 handle 800x600.
 
-HELICEG (heli-rescue port, phase 1, Mode 15, Mode X 320x200)
+HELICEG (heli-rescue port, phase 2, Mode 15, Mode X 320x200)
 ------------------------------------------------------------
-Port of heli-rescue (GPL v2).  Phase 1: the 1600 px level with base,
-helipad, trees, hills and mountains, hardware scrolling in both
-directions with heli-rescue's camera rules, landing on the terrain,
-four themes (summer, autumn, winter, volcanic) as palette swaps.
-Keys: arrows or W A S D fly (autopilot after 5 s), R return mode,
-T theme, F left-edge fix, Space pause, Esc.
-Args: V verify (HELICEG.VRM), B benchmark (HELICEG.BEN), R re-render.
-Build: in GO.BAT.  Run: CAPHC1.BAT.  The first start computes the
+Port of heli-rescue (GPL v2).  The 1600 px level scrolls in both
+directions; guns and civilians stand in it, the helicopter shoots
+(fan of 1 + passengers / 2 bullets) and bombs, guns fire back,
+civilians run to the landed helicopter.  Damage, score and game
+states follow in phase 3.  The game logic runs at 70 steps per
+second from a 700 Hz timer; a new picture is shown on every second
+retrace (35 fps), so the scroll moves 2 px per picture.
+Keys: arrows or W A S D fly, Space fire, M or B bomb, R return mode,
+T theme, F left-edge fix, P pause, Esc.
+Args: V verify (HELICEG.VRM), B benchmark (HELICEG.BEN), X the main
+loop for 1400 pictures (HELICEG.FPS), R re-render the level.
+Build: in GO.BAT.  Run: CAPHC2.BAT.  The first start computes the
 level (1 to 2 minutes) and saves it to HELICEG.LND.
 
 HELIT (helicopter over hardware scrolling, Mode 15, Mode X 320x200)

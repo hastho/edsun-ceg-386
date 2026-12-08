@@ -438,7 +438,7 @@ frame shows two solids of the new pair) and the helicopter row by row.
 
 ---
 
-### HELICEG — porting heli-rescue (phase 1)
+### HELICEG — porting heli-rescue (phases 1 and 2)
 
 `HELICEG.PAS` (GPL v2) ports the author's game
 [heli-rescue](https://github.com/hastho/heli-rescue) to the 386 with CEG.
@@ -462,6 +462,24 @@ level and back at 1, 2 and 3 px steps: 0 wrong pixels at x = 2..318.
 On the 386 (`HELICEG B`, p1e): 8.65 ms per frame forward, 11.56 ms in return
 mode, 4.94 ms with the camera still, against 14.29 ms per 70 Hz frame.  70 fps
 forward, 64–70 fps in return mode.  Captures: `captures/HELICEG_p1d_*`.
+
+Phase 2 adds the sprites.  Guns and waiting civilians are drawn into the
+level bytes with their repair (the original bytes are saved and put back when
+they leave), so they scroll for free.  Everything that moves is a sprite: the
+helicopter, bullets (a fan of 1 + passengers / 2), enemy bullets, bombs,
+explosions and running civilians.  Per frame one rectangle per changed sprite
+(old and new box, one column left, two right) is composed from the level
+bytes and every sprite touching it, then repaired: clear sprite pixels get the
+nearest solid colour, and after a sprite the run's pair is written again.
+Preview arg `C` compares this incremental picture with a full composition
+every frame: 0 wrong pixels over 2400 frames.
+
+On the 386 a frame under full fire takes 19–25 ms, so the game shows a new
+picture on every second retrace (35 fps) and scrolls 2 px per picture.  A
+700 Hz timer runs the game logic at 70 steps per second whatever the frame
+rate.  The compositor stays in readable Pascal with a few small assembler
+loops; a full assembler rewrite would have reached 70 fps only with fewer
+bullets.  Measured: 34.2 fps under constant full fire, 35.0 in normal play.
 
 ## Building for DOS with Turbo Pascal 5.5 / 6.0
 

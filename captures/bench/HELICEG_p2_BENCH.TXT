@@ -1,0 +1,18 @@
+HELICEG p2 bench, no retrace wait, autopilot, full fire (5 bullets)
+forward +1 px, heli      ms/frame: 23.34  (S = 400)
+return -2 px, heli       ms/frame: 25.15  (S = 20)
+camera still, heli       ms/frame: 19.22
+full window load         ms      : 137.31
+return -2 px, cumulative parts (ms/frame):
+  stream columns         0.58
+  + ComputeFix           4.05
+  + PutFix               6.36
+  + objects + compose    6.94
+  + blit                 6.94
+forward, 1 bullet per shot ms/frame: 16.89  (S = 400)
+camera still, full fire, cumulative parts (ms/frame):
+  objects                1.10  (rects 7)
+  + rectangles           2.20  (rects 6)
+  + compose              15.38  (rects 7)
+  + blit                 17.85  (rects 10)
+one frame at 70 Hz: 14.29 ms

@@ -1,5 +1,5 @@
 {===================================================================
-  HELICEG.PAS -- heli-rescue for the 386 with CEG (phase 1)
+  HELICEG.PAS -- heli-rescue for the 386 with CEG (phase 2)
 
   A port of heli-rescue (Python/pygame) to a 386DX-25 with the Edsun
   CEG RAM-DAC in Mode D (Mode 15), Mode X hardware scrolling.
@@ -10,21 +10,41 @@
       drawn with smooth CEG gradients and encoded once in 32-px blocks
       (cached in HELICEG.LND, 294,400 bytes)
     - four themes (summer, autumn, winter, volcanic) as palette swaps
-      of the same encoded level
-    - hardware scrolling in both directions; the left-edge pair is
-      simulated per row from the block start (asm), and the old pair
-      is restored when the camera moves left
+    - hardware scrolling in both directions; per row the colour pair
+      at the left edge is tracked (asm) and the old pair restored
+      after the retrace when the camera moves left
     - camera rules of the original, scaled: +1 px per frame while
       airborne, 0 when landed, hold in the backtrack zone, -2 px in
       return mode (key R here; later: all civilians on board)
-    - the helicopter from HELIT, with ground collision and landing
 
-  Keys:  arrows or W A S D fly   R return mode   T theme
-         F left-edge fix   Space pause   Esc quit
+  Phase 2: sprites.
+    - guns and waiting civilians are drawn into the level bytes with
+      their repair (bytes saved, put back when they leave)
+    - all moving things are sprites: helicopter, bullets (fan of
+      1 + passengers / 2), enemy bullets, bombs, explosions, running
+      civilians.  Per frame one rectangle per changed sprite (old and
+      new box, 1 column left, 2 right), merged; each row is composed
+      from the level bytes and every sprite touching it, then
+      repaired: clear sprite pixels get the nearest solid, after a
+      sprite the run's pair is written again
+    - a 700 Hz timer: one logic step per 70 Hz frame of real time.
+      A new picture is shown on every second retrace (35 fps), after
+      2 logic steps; the camera then moves 2 px per picture (4 px in
+      return mode).  A picture that takes longer is followed by 3 or
+      4 steps, so the game keeps its speed.
+    - preview arg C compares the incremental picture with a full
+      composition every frame (2400 frames, 1 to 3 steps)
+
+  Keys:  arrows or W A S D fly   Space fire   M or B bomb
+         R return mode   T theme   F left-edge fix   P pause   Esc
   Args:  B  benchmark (HELICEG.BEN)
-         V  700 frames autopilot (400 forward, 300 return), visible
-            window from VRAM to HELICEG.VRM (preview writes its model)
+         V  700 frames autopilot, full fire (400 forward, 300
+            return), visible window from VRAM to HELICEG.VRM
+         X  the real main loop for 1400 pictures, report in
+            HELICEG.FPS
          R  re-render the level      N  left-edge fix off
+         preview only: T edge check, C compositor check, L level
+         images
 
   Copyright (C) 2026  Thomas Hass
   This program is free software; you can redistribute it and/or
@@ -122,6 +142,22 @@ CONST
   PK_Y : ARRAY[0..N_PEAKS - 1] OF Integer = (50, 35, 45, 30, 40, 25, 50, 35, 45);
   PK_W : ARRAY[0..N_PEAKS - 1] OF Integer = (200, 180, 220, 160, 200, 150, 190, 170, 210);
 
+  { more literal solids for the sprites }
+  L_SKIN = 237;  L_BLUE = 238;  L_DRED = 239;  L_RED = 240;
+  L_ORNG = 241;  L_GRN = 242;
+
+  { images }
+  IM_HELI = 0;  IM_CIV = 4;  IM_GUN = 6;  IM_BUL = 7;  IM_EBUL = 8;
+  IM_BOMB = 9;  IM_EXP = 10;  N_IMG = 15;  IMG_SZ = 2400;
+  EXP_R : ARRAY[0..4] OF Integer = (2, 3, 5, 6, 8);
+
+  { sprite slots }
+  SL_BUL = 1;  N_BUL = 10;  SL_EB = 11;  N_EB = 6;  SL_BOMB = 17;
+  N_BOMB = 2;  SL_EXP = 19;  N_EXP = 4;  SL_CIV = 23;  MAX_SPR = 31;
+  N_GUNS = 5;  N_CIVS = 8;               { heli-rescue rank 1 }
+  MAX_OBJ = 24;  SAV_SZ = 2400;  MAX_DIRTY = 8;  MAX_RECT = 24;
+  POOL_SZ = 16000;
+
   { helicopter, 24 x 12, facing right }
   HW_ = 24;  HH_ = 12;
   HELI_A : ARRAY[0..HH_ - 1] OF STRING[HW_] = (
@@ -143,7 +179,7 @@ CONST
 
 TYPE
   TBg  = ARRAY[0..ROWS - 1] OF TCegRow;
-  TSeg = ARRAY[0..127] OF Byte;
+  TSeg = ARRAY[0..383] OF Byte;
   PByte = ^Byte;
 
 VAR
@@ -153,25 +189,54 @@ VAR
   FixA, FixB : ARRAY[0..ROWS - 1] OF Byte;
   NeedFix, OldNeed : ARRAY[0..ROWS - 1] OF Boolean;
   S, OldS, LoL, LoR : Integer;    { scroll, last fix, loaded columns }
-  AutoSpeed, Theme : Integer;
-  FixOn, Paused, DoBench, DoVerify, Fresh, DoAuto, DoLevel, DoCheck : Boolean;
+  AutoSpeed, Theme, Steps : Integer;
+  NFrames, NSteps : LongInt;
+  FixOn, Paused, DoBench, DoVerify, Fresh, DoAuto, DoLevel, DoCheck, DoComp, DoExitTest : Boolean;
   Arg     : STRING;
   I       : Integer;
   FpsStr  : STRING[12];
   { helicopter: world centre x, top y }
   HXw, HY, Face, Rotor : Integer;
   Grounded : Boolean;
-  Spr     : ARRAY[0..3, 0..HH_ - 1, 0..HW_ - 1] OF Byte;
-  OBX     : Integer;
-  OHY     : Integer;
-  HaveOld : Boolean;
   Tick    : LongInt;
-  Buf     : ARRAY[0..31, 0..63] OF Byte;
-  RowB    : TSeg;
-  U0, UW, V0, VH : Integer;
+  RowB, WRow, CvRow : TSeg;            { CvRow is all 0 between uses }
+  MinK, MaxK, RpK : Integer;
+  RpA, RpB, RpV, RpS : Byte;
+  { images }
+  ImW, ImH, ImO : ARRAY[0..N_IMG - 1] OF Integer;
+  ImPix   : ARRAY[0..IMG_SZ - 1] OF Byte;
+  ImTop   : Integer;
+  { sprites: image (-1 none), position; O* = last frame }
+  SpI, SpX, SpY, OI, OX, OY : ARRAY[0..MAX_SPR - 1] OF Integer;
+  Force   : ARRAY[0..MAX_SPR - 1] OF Boolean;
+  BuX, BuY, BuVX, BuVY : ARRAY[0..MAX_SPR - 1] OF Integer;   { x16 }
+  ExT, ExCX, ExCY : ARRAY[0..MAX_SPR - 1] OF Integer;
+  { objects patched into the level }
+  ObIm, ObX, ObY, ObSav : ARRAY[0..MAX_OBJ - 1] OF Integer;
+  ObOn    : ARRAY[0..MAX_OBJ - 1] OF Boolean;
+  NObj, SavTop : Integer;
+  SavPool : ARRAY[0..SAV_SZ - 1] OF Byte;
+  LandChanged : Boolean;
+  { dirty areas and frame rectangles }
+  DX0, DY0, DX1, DY1 : ARRAY[0..MAX_DIRTY - 1] OF Integer;
+  NDirty  : Integer;
+  RX0, RY0, RX1, RY1, RPo : ARRAY[0..MAX_RECT - 1] OF Integer;
+  NRect   : Integer;
+  Pool    : ARRAY[0..POOL_SZ - 1] OF Byte;
+  { game }
+  GunX, GunY, GunHP, GunCD, GunObj : ARRAY[0..N_GUNS - 1] OF Integer;
+  CivX, CivY, CivSt, CivObj : ARRAY[0..N_CIVS - 1] OF Integer;
+  ShootCD, BombCD, Aboard, FirePower : Integer;
+  StressFire : Boolean;            { bench / autopilot: always 5 }
+  WantShoot, WantBomb : Boolean;
+  RndS    : LongInt;
+  {$IFDEF FRONTLINUX}
+  VramM   : ARRAY[0..ROWS - 1, 0..511] OF Byte;
+  {$ENDIF}
   {$IFDEF HARDWARE}
   Ticks   : LongInt ABSOLUTE $0040:$006C;
-  T0, F0  : LongInt;
+  T0, F0, LastT, NowT, TX0 : LongInt;
+  FT      : Text;
   FontSeg, FontOfs : Word;
   {$ELSE}
   GraphDriver, GraphMode : Integer;
@@ -252,6 +317,12 @@ BEGIN
   CegSetPal8(228, 150, 180,  70);
   CegSetPal8(229,  20, 110,  20);
   CegSetPal8(230, 120, 195, 255);
+  CegSetPal8(L_SKIN, 210, 180, 140);
+  CegSetPal8(L_BLUE,  60,  60, 200);
+  CegSetPal8(L_DRED, 160,  20,  20);
+  CegSetPal8(L_RED,  220,  40,  40);
+  CegSetPal8(L_ORNG, 240, 140,  20);
+  CegSetPal8(L_GRN,   60, 180,  60);
 END;
 
 { ===============================================================
@@ -800,6 +871,12 @@ BEGIN
   CopyCol(@Land[C DIV CEG_SCR_W]^[0][C MOD CEG_SCR_W], SCR_BASE + Word(C SHR 2));
 END;
 
+{$ELSE}
+PROCEDURE PutColumn(C : Integer);
+VAR Y : Integer;
+BEGIN
+  for Y := 0 to ROWS - 1 do VramM[Y, C AND 511] := Byt(Y, C);
+END;
 {$ENDIF}
 
 PROCEDURE StreamView;
@@ -811,13 +888,13 @@ BEGIN
   while LoR < S + CEG_SCR_W - 1 do
   begin
     Inc(LoR);
-    {$IFDEF HARDWARE} PutColumn(LoR); {$ENDIF}
+    PutColumn(LoR);
     if LoR - LoL > 511 then LoL := LoR - 511;
   end;
   while LoL > S do
   begin
     Dec(LoL);
-    {$IFDEF HARDWARE} PutColumn(LoL); {$ENDIF}
+    PutColumn(LoL);
     if LoR - LoL > 511 then LoR := LoL + 511;
   end;
   if S > LoL then LoL := S;
@@ -874,6 +951,26 @@ BEGIN
   PortW[$3C4] := (1 SHL ((S + 1) AND 3)) SHL 8 + $02;
   MaskCol(Ofs(NeedFix), @FixB, 1, SCR_BASE + Word((S + 1) SHR 2));
 END;
+{$ELSE}
+PROCEDURE PutOld;
+VAR J, Y : Integer;
+BEGIN
+  if (OldS > S) and (OldS <= S + CEG_SCR_W - 2) then
+    for J := OldS to OldS + 1 do
+      for Y := 0 to ROWS - 1 do
+        if OldNeed[Y] then VramM[Y, J AND 511] := Byt(Y, J);
+END;
+
+PROCEDURE PutFix;
+VAR Y : Integer;
+BEGIN
+  for Y := 0 to ROWS - 1 do
+    if NeedFix[Y] then
+    begin
+      VramM[Y, S AND 511] := FixA[Y];
+      VramM[Y, (S + 1) AND 511] := FixB[Y];
+    end;
+END;
 {$ENDIF}
 
 PROCEDURE FullLoad;
@@ -883,22 +980,58 @@ BEGIN
   StreamView;
   ComputeFix;
   OldS := S;
-  {$IFDEF HARDWARE}
   PutFix;
-  {$ENDIF}
   OldNeed := NeedFix;
 END;
 
 { ===============================================================
-  Helicopter sprite (as HELIT)
+  Sprites: images, compositor, objects patched into the level
   =============================================================== }
-PROCEDURE BuildSprite;
-VAR
-  F, Y, X, SX : Integer;
-  Ch : Char;
+PROCEDURE ImgFromArt(Im, W, H : Integer; A : STRING);
+{ A holds H rows of W characters: . clear, K dark grey, G grey,
+  O olive, L light olive, D dark green, W window blue, H skin,
+  U blue, R dark red, E red, Y yellow, N orange, T green }
+VAR X, Y : Integer;
   V : Byte;
 BEGIN
+  ImW[Im] := W;  ImH[Im] := H;  ImO[Im] := ImTop;
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      case A[Y * W + X + 1] of
+        'K': V := L_DOOR;
+        'G': V := L_PADL;
+        'O': V := 227;
+        'L': V := 228;
+        'D': V := 229;
+        'W': V := 230;
+        'H': V := L_SKIN;
+        'U': V := L_BLUE;
+        'R': V := L_DRED;
+        'E': V := L_RED;
+        'Y': V := L_WIN;
+        'N': V := L_ORNG;
+        'T': V := L_GRN;
+      else
+        V := 0;
+      end;
+      ImPix[ImTop + Y * W + X] := V;
+    end;
+  Inc(ImTop, W * H);
+END;
+
+PROCEDURE BuildImages;
+VAR
+  F, Y, X, SX, R, D, I : Integer;
+  Ch : Char;
+  V : Byte;
+  Q : TFloat;
+BEGIN
+  ImTop := 0;
+  { helicopter: 0 right, 1 right rotor B, 2 left, 3 left rotor B }
   for F := 0 to 3 do
+  begin
+    ImW[IM_HELI + F] := HW_;  ImH[IM_HELI + F] := HH_;  ImO[IM_HELI + F] := ImTop;
     for Y := 0 to HH_ - 1 do
       for X := 0 to HW_ - 1 do
       begin
@@ -915,8 +1048,45 @@ BEGIN
           V := 0;
         end;
         if F >= 2 then SX := HW_ - 1 - X else SX := X;
-        Spr[F, Y, SX] := V;
+        ImPix[ImTop + Y * HW_ + SX] := V;
       end;
+    Inc(ImTop, HW_ * HH_);
+  end;
+  ImgFromArt(IM_CIV, 6, 9,
+    '..HH..' + '..HH..' + 'HUUUUH' + 'HUUUUH' + '.UUUU.' +
+    '.K..K.' + '.K..K.' + '.K..K.' + '.K..K.');
+  ImgFromArt(IM_CIV + 1, 6, 9,
+    '..HH..' + '..HH..' + 'HUUUUH' + 'HUUUUH' + '.UUUU.' +
+    '..KK..' + '..KK..' + '.K..K.' + 'K....K');
+  ImgFromArt(IM_GUN, 12, 10,
+    '....YY......' + '....RR......' + '....RR......' + '....RR......' +
+    '....RRG.....' + '...GRRGG....' + '..KGGGGGKK..' + '..KKGGGKKK..' +
+    '..KKKKKKKK..' + '..KKKKKKKK..');
+  ImgFromArt(IM_BUL, 2, 4, 'YY' + 'NN' + 'NN' + 'YY');
+  ImgFromArt(IM_EBUL, 3, 3, '.E.' + 'EYE' + '.E.');
+  ImgFromArt(IM_BOMB, 4, 6, '.GG.' + 'KKKK' + 'KKKK' + 'KKKK' + 'KKKK' + '.KK.');
+  { explosions: filled circles r = 2, 3, 5, 6, 8 }
+  for I := 0 to 4 do
+  begin
+    R := EXP_R[I];  D := 2 * R;
+    ImW[IM_EXP + I] := D;  ImH[IM_EXP + I] := D;  ImO[IM_EXP + I] := ImTop;
+    for Y := 0 to D - 1 do
+      for X := 0 to D - 1 do
+      begin
+        Q := Sqrt(Sqr(X + 0.5 - R) + Sqr(Y + 0.5 - R));
+        V := 0;
+        if Q <= R then
+        begin
+          if I = 0 then V := L_WIN
+          else if I = 1 then V := L_ORNG
+          else V := L_RED;
+          if (I > 1) and (Q <= R - 2) then V := L_ORNG;
+          if (I > 3) and (Q <= R - 4) then V := L_WIN;
+        end;
+        ImPix[ImTop + Y * D + X] := V;
+      end;
+    Inc(ImTop, D * D);
+  end;
 END;
 
 PROCEDURE GetSeg(Y, M, N : Integer; VAR Dst : TSeg);
@@ -933,215 +1103,621 @@ BEGIN
   end;
 END;
 
+PROCEDURE PutSeg(Y, M, N : Integer; VAR Src : TSeg; P : Integer);
+VAR L, X : Integer;
+BEGIN
+  while N > 0 do
+  begin
+    X := M MOD CEG_SCR_W;
+    L := CEG_SCR_W - X;
+    if L > N then L := N;
+    Move(Src[P], Land[M DIV CEG_SCR_W]^[Y][X], L);
+    Inc(P, L);  Dec(N, L);  Inc(M, L);
+  end;
+END;
+
+PROCEDURE DrawRow(Im, X, Y, Row, R0, L : Integer);
+{ row Row of image Im at world (X, Y + Row) into WRow / CvRow; the
+  buffer starts at world column R0 and is L long.  A clear pixel
+  keeps what an earlier sprite drew there. }
+VAR C0, C1, K0, B : Integer;
+BEGIN
+  K0 := X - R0;
+  C0 := 0;  C1 := ImW[Im];
+  if K0 < 0 then C0 := -K0;
+  if K0 + C1 > L then C1 := L - K0;
+  if C0 >= C1 then Exit;
+  B := ImO[Im] + Row * ImW[Im];
+  if K0 + C0 < MinK then MinK := K0 + C0;
+  if K0 + C1 - 1 > MaxK then MaxK := K0 + C1 - 1;
+  {$IFDEF HARDWARE}
+  asm
+        mov     si, B
+        add     si, C0
+        add     si, OFFSET ImPix
+        mov     di, K0
+        add     di, C0
+        mov     cx, C1
+        sub     cx, C0
+@@1:    mov     al, [si]
+        or      al, al
+        jnz     @@2
+        cmp     byte ptr CvRow[di], 0
+        jne     @@3
+@@2:    mov     byte ptr WRow[di], al
+@@3:    mov     byte ptr CvRow[di], 1
+        inc     si
+        inc     di
+        loop    @@1
+  end;
+  {$ELSE}
+  while C0 < C1 do
+  begin
+    if ImPix[B + C0] <> 0 then WRow[K0 + C0] := ImPix[B + C0]
+    else if CvRow[K0 + C0] = 0 then WRow[K0 + C0] := 0;
+    CvRow[K0 + C0] := 1;
+    Inc(C0);
+  end;
+  {$ENDIF}
+END;
+
+PROCEDURE LookBack(K0 : Integer);
+{ the chip state before pixel K0 of RowB, found backwards: B is the
+  last solid, A the left one of the last two adjacent solids (a
+  block always starts with two solids) }
+VAR J : Integer;
+  Fb, Done : Boolean;
+BEGIN
+  if K0 < 2 then
+  begin
+    RpA := 0;  RpB := 0;  RpV := 0;  RpS := 0;  RpK := 0;
+    Exit;
+  end;
+  RpK := K0;
+  RpV := RowB[K0 - 1];
+  if Cod[RpV] then RpS := 0 else RpS := 1;
+  {$IFDEF HARDWARE}
+  asm
+        mov     bx, OFFSET Cod
+        mov     di, K0
+        dec     di                      { J }
+        xor     dx, dx                  { dl: B found }
+@@1:    mov     al, byte ptr RowB[di]
+        mov     ah, al
+        xlat
+        or      al, al
+        jnz     @@3                     { code }
+        or      dl, dl
+        jnz     @@2
+        mov     RpB, ah
+        mov     dl, 1
+@@2:    or      di, di
+        jz      @@3
+        mov     al, byte ptr RowB[di - 1]
+        mov     ah, al
+        xlat
+        or      al, al
+        jnz     @@3
+        mov     RpA, ah
+        jmp     @@9
+@@3:    dec     di
+        cmp     di, 1
+        jge     @@1
+@@9:
+  end;
+  {$ELSE}
+  J := K0 - 1;  Fb := False;  Done := False;
+  repeat
+    if not Cod[RowB[J]] then
+    begin
+      if not Fb then
+      begin
+        RpB := RowB[J];  Fb := True;
+      end;
+      if (J >= 1) and not Cod[RowB[J - 1]] then
+      begin
+        RpA := RowB[J - 1];  Done := True;
+      end;
+    end;
+    Dec(J);
+  until Done or (J < 1);
+  {$ENDIF}
+END;
+
 {$IFDEF HARDWARE}
-PROCEDURE SimRow(SBi, BoxOfs : Word; Pre : Integer); assembler;
+PROCEDURE RepairRow(L : Integer); assembler;
+{ see the Pascal version below for the rules; starts at RpK with the
+  state RpA, RpB, RpV, RpS.  dl = A, dh = B, cl = last pixel if
+  solid, ch = last pixel was solid }
 asm
-        cld
-        mov     si, OFFSET RowB
-        add     si, SBi
-        xor     bx, bx
-        xor     dx, dx
-        mov     cx, Pre
-        jcxz    @@p2
-@@l1:   lodsb
+        mov     si, L
+        push    bp                              { bp is a temporary below }
+        mov     bx, OFFSET Cod
+        mov     dl, RpA
+        mov     dh, RpB
+        mov     cl, RpV
+        mov     ch, RpS
+        mov     di, RpK
+@@lp:   cmp     di, si
+        jb      @@l1
+        jmp     @@done
+@@l1:   cmp     byte ptr CvRow[di], 0
+        jne     @@cov
+        mov     al, byte ptr RowB[di]
         mov     ah, al
-        sub     ah, 192
-        cmp     ah, 32
-        jb      @@c1
-        or      dh, dh
-        jz      @@n1
-        mov     bl, dl
-@@n1:   mov     bh, al
-        mov     dl, al
-        mov     dh, 1
-        loop    @@l1
-        jmp     @@p2
-@@c1:   xor     dh, dh
-        loop    @@l1
-@@p2:   mov     di, BoxOfs
-        mov     cx, HW_
-@@l2:   lodsb
+        xlat
+        or      al, al
+        jnz     @@c1
+        or      ch, ch
+        jz      @@s1
+        mov     dl, cl
+@@s1:   mov     dh, ah
+        mov     cl, ah
+        mov     ch, 1
+        inc     di
+        jmp     @@lp
+@@c1:   xor     ch, ch
+        inc     di
+        jmp     @@lp
+@@cov:  mov     al, byte ptr RowB[di]
         mov     ah, al
-        sub     ah, 192
-        cmp     ah, 32
-        jb      @@c2
-        or      dh, dh
-        jz      @@s2
-        mov     bl, dl
-@@s2:   mov     bh, al
-        mov     dl, al
-        mov     dh, 1
-        jmp     @@w2
-@@c2:   xor     dh, dh
-        cmp     ah, 16
-        jb      @@b2
-        mov     al, bl
-        jmp     @@w2
-@@b2:   mov     al, bh
-@@w2:   cmp     byte ptr [di], 0
-        jne     @@k2
-        mov     [di], al
-@@k2:   inc     di
-        loop    @@l2
-        xor     cl, cl
-        mov     ch, 2
-@@l3:   lodsb
+        xlat
+        or      al, al
+        jnz     @@ka
+        or      ch, ch
+        jz      @@ta
+        mov     dl, cl
+@@ta:  mov     dh, ah
+        mov     cl, ah
+        mov     ch, 1
+        jmp     @@ua
+@@ka:  xor     ch, ch
+@@ua:
+        cmp     byte ptr WRow[di], 0
+        jne     @@nx
+        or      al, al
+        jnz     @@cc
+        mov     byte ptr WRow[di], ah
+        jmp     @@nx
+@@cc:   cmp     ah, 208
+        jb      @@cb
+        mov     byte ptr WRow[di], dl
+        jmp     @@nx
+@@cb:   mov     byte ptr WRow[di], dh
+@@nx:   inc     di
+        cmp     di, si
+        jb      @@n1
+        jmp     @@done
+@@n1:   cmp     byte ptr CvRow[di], 0
+        jne     @@cov
+        mov     ax, di
+        inc     ax
+        cmp     ax, si
+        jb      @@n2
+        jmp     @@lp
+@@n2:   cmp     byte ptr CvRow[di + 1], 0
+        jne     @@gap
+        mov     al, byte ptr RowB[di]           { exit at E = di }
         mov     ah, al
-        sub     ah, 192
-        cmp     ah, 32
-        jb      @@c3
-        or      dh, dh
-        jz      @@s3
-        mov     bl, dl
-@@s3:   mov     bh, al
-        mov     dl, al
-        mov     dh, 1
-        jmp     @@e3
-@@c3:   xor     dh, dh
-        mov     cl, 1
-@@e3:   dec     ch
-        jnz     @@l3
-        or      cl, cl
-        jz      @@done
-        mov     [di], bl
-        mov     [di + 1], bh
-@@done:
+        xlat
+        push    ax
+        or      al, al
+        jnz     @@kb
+        or      ch, ch
+        jz      @@tb
+        mov     dl, cl
+@@tb:  mov     dh, ah
+        mov     cl, ah
+        mov     ch, 1
+        jmp     @@ub
+@@kb:  xor     ch, ch
+@@ub:
+        mov     al, byte ptr RowB[di + 1]
+        mov     ah, al
+        xlat
+        or      al, al
+        jnz     @@kc
+        or      ch, ch
+        jz      @@tc
+        mov     dl, cl
+@@tc:  mov     dh, ah
+        mov     cl, ah
+        mov     ch, 1
+        jmp     @@uc
+@@kc:  xor     ch, ch
+@@uc:
+        pop     bp                              { low byte: code flag of E }
+        or      ax, bp
+        test    al, 1
+        jz      @@x2
+        mov     byte ptr WRow[di], dl
+        mov     byte ptr WRow[di + 1], dh
+@@x2:   add     di, 2
+        jmp     @@lp
+@@gap:  mov     al, byte ptr RowB[di]           { 1-px gap: covered, clear }
+        mov     ah, al
+        xlat
+        or      al, al
+        jnz     @@kd
+        or      ch, ch
+        jz      @@td
+        mov     dl, cl
+@@td:  mov     dh, ah
+        mov     cl, ah
+        mov     ch, 1
+        jmp     @@ud
+@@kd:  xor     ch, ch
+@@ud:
+        or      al, al
+        jz      @@g2
+        cmp     ah, 208
+        jb      @@gb
+        mov     byte ptr WRow[di], dl
+        jmp     @@g2
+@@gb:   mov     byte ptr WRow[di], dh
+@@g2:   inc     di
+        jmp     @@cov
+@@done: pop     bp
 end;
+{$ELSE}
+PROCEDURE RepairRow(L : Integer);
+VAR
+  K : Integer;
+  V, A, B, PrevV : Byte;
+  PrevS, CE : Boolean;
+
+  PROCEDURE Upd(V : Byte);
+  BEGIN
+    if Cod[V] then PrevS := False
+    else
+    begin
+      if PrevS then A := PrevV;
+      B := V;  PrevS := True;  PrevV := V;
+    end;
+  END;
+
+  FUNCTION Near(V : Byte) : Byte;
+  BEGIN
+    if not Cod[V] then Near := V
+    else if V < 208 then Near := B
+    else Near := A;
+  END;
+
+BEGIN
+  A := RpA;  B := RpB;  PrevV := RpV;  PrevS := RpS <> 0;
+  K := RpK;
+  while K < L do
+  begin
+    V := RowB[K];
+    Upd(V);
+    if CvRow[K] <> 0 then
+    begin
+      if WRow[K] = 0 then WRow[K] := Near(V);
+    end
+    else if (K > 0) and (CvRow[K - 1] <> 0) and (K + 1 < L) then
+    begin
+      if CvRow[K + 1] <> 0 then WRow[K] := Near(V)
+      else
+      begin
+        CE := Cod[V];
+        Upd(RowB[K + 1]);
+        if CE or Cod[RowB[K + 1]] then
+        begin
+          WRow[K] := A;  WRow[K + 1] := B;
+        end;
+        Inc(K);
+      end;
+    end;
+    Inc(K);
+  end;
+END;
 {$ENDIF}
 
-PROCEDURE ComposeSprite;
-VAR
-  NBX, U1, SB, R0 : Integer;
-  V1, R, Y, K, F, SY, Len, Off, BX, SBi, BE : Integer;
-  V, A, B, PrevV : Byte;
-  PrevS : Boolean;
+{ --- objects patched into the level (guns, waiting civilians) --- }
+FUNCTION PatchObj(Im, X, Y : Integer) : Integer;
+{ draws image Im at world (X, Y) into the level with its repair and
+  returns the handle; the bytes it changed are saved }
+VAR H, R, R0, L, N : Integer;
 BEGIN
-  NBX := HXw - HW_ DIV 2;
-  if HaveOld then
+  H := NObj;  Inc(NObj);
+  ObIm[H] := Im;  ObX[H] := X;  ObY[H] := Y;  ObOn[H] := True;
+  N := ImW[Im] + 2;
+  ObSav[H] := SavTop;
+  R0 := X - X MOD BLK;
+  L := X + N - R0;
+  for R := 0 to ImH[Im] - 1 do
   begin
-    if OBX < NBX then U0 := OBX else U0 := NBX;
-    if OBX > NBX then U1 := OBX else U1 := NBX;
-    if OHY < HY then V0 := OHY else V0 := HY;
-    if OHY > HY then V1 := OHY else V1 := HY;
-  end
-  else
-  begin
-    U0 := NBX;  U1 := NBX;  V0 := HY;  V1 := HY;
+    GetSeg(Y + R, R0, L, RowB);
+    Move(RowB[X - R0], SavPool[SavTop], N);
+    Inc(SavTop, N);
+    Move(RowB, WRow, L);
+    LookBack(0);
+    DrawRow(Im, X, Y, R, R0, L);
+    RepairRow(L);
+    FillChar(CvRow, L, 0);
+    PutSeg(Y + R, X, N, WRow, X - R0);
   end;
-  U1 := U1 + HW_ + 1;
-  V1 := V1 + HH_ - 1;
-  UW := U1 - U0 + 1;
-  VH := V1 - V0 + 1;
-  SB := NBX - NBX MOD BLK;
-  if SB < U0 then R0 := SB else R0 := U0;
-  Len := U1 - R0 + 1;
-  Off := U0 - R0;
-  BX := NBX - R0;
-  SBi := SB - R0;
-  BE := BX + HW_;
-  F := Face * 2 + Rotor;
-  for R := 0 to VH - 1 do
-  begin
-    Y := V0 + R;
-    GetSeg(Y, R0, Len, RowB);
-    Move(RowB[Off], Buf[R, 0], UW);
-    if (Y >= HY) and (Y < HY + HH_) then
-    begin
-      SY := Y - HY;
-      Move(Spr[F, SY, 0], Buf[R, BX - Off], HW_);
-      {$IFDEF HARDWARE}
-      SimRow(SBi, Ofs(Buf[R, BX - Off]), BX - SBi);
-      {$ELSE}
-      A := 0;  B := 0;  PrevV := 0;  PrevS := False;
-      for K := SBi to BE + 1 do
-      begin
-        V := RowB[K];
-        if Cod[V] then
-          PrevS := False
-        else
-        begin
-          if PrevS then A := PrevV;
-          B := V;  PrevS := True;  PrevV := V;
-        end;
-        if (K >= BX) and (K < BE) and (Buf[R, K - Off] = 0) then
-        begin
-          if Cod[V] then
-          begin
-            if V < 208 then Buf[R, K - Off] := B
-            else Buf[R, K - Off] := A;
-          end
-          else
-            Buf[R, K - Off] := V;
-        end;
-      end;
-      if Cod[RowB[BE]] or Cod[RowB[BE + 1]] then
-      begin
-        Buf[R, BE - Off] := A;
-        Buf[R, BE + 1 - Off] := B;
-      end;
-      {$ENDIF}
-    end;
-  end;
-  OBX := NBX;  OHY := HY;
-  HaveOld := True;
+  PatchObj := H;
 END;
 
-PROCEDURE PatchBuf;
-VAR R, Y : Integer;
+PROCEDURE AddDirty(X0, Y0, X1, Y1 : Integer);
 BEGIN
-  for R := 0 to VH - 1 do
+  if NDirty < MAX_DIRTY then
   begin
-    Y := V0 + R;
-    if NeedFix[Y] then
+    DX0[NDirty] := X0;  DY0[NDirty] := Y0;
+    DX1[NDirty] := X1;  DY1[NDirty] := Y1;
+    Inc(NDirty);
+  end;
+END;
+
+PROCEDURE UnpatchObj(H : Integer);
+{ puts the saved bytes back and marks the area for this frame }
+VAR R, N, P : Integer;
+BEGIN
+  if not ObOn[H] then Exit;
+  ObOn[H] := False;
+  N := ImW[ObIm[H]] + 2;
+  P := ObSav[H];
+  for R := 0 to ImH[ObIm[H]] - 1 do
+  begin
+    Move(SavPool[P], WRow, N);
+    PutSeg(ObY[H] + R, ObX[H], N, WRow, 0);
+    Inc(P, N);
+  end;
+  AddDirty(ObX[H] - 1, ObY[H], ObX[H] + N - 1, ObY[H] + ImH[ObIm[H]] - 1);
+  LandChanged := True;
+END;
+
+{ --- the frame compositor --- }
+PROCEDURE BuildRects;
+{ one rectangle per changed sprite (old and new box, one column to
+  the left, 2 columns of repair margin to the right), plus the dirty areas; overlapping ones merged;
+  clipped to the loaded columns [S, LoR] }
+VAR
+  I, J, X0, Y0, X1, Y1, T : Integer;
+  Merged : Boolean;
+
+  PROCEDURE Add(A0, B0, A1, B1 : Integer);
+  BEGIN
+    if A0 < S then A0 := S;
+    if A1 > LoR then A1 := LoR;
+    if B0 < 0 then B0 := 0;
+    if B1 > ROWS - 1 then B1 := ROWS - 1;
+    if (A0 > A1) or (B0 > B1) or (NRect >= MAX_RECT) then Exit;
+    RX0[NRect] := A0;  RY0[NRect] := B0;  RX1[NRect] := A1;  RY1[NRect] := B1;
+    Inc(NRect);
+  END;
+
+BEGIN
+  NRect := 0;
+  for I := 0 to MAX_SPR - 1 do
+    if (SpI[I] >= 0) or (OI[I] >= 0) then
+      if (SpI[I] <> OI[I]) or (SpX[I] <> OX[I]) or (SpY[I] <> OY[I]) or Force[I] then
+      begin
+        X0 := 32000;  Y0 := 32000;  X1 := -32000;  Y1 := -32000;
+        if SpI[I] >= 0 then
+        begin
+          X0 := SpX[I];  Y0 := SpY[I];
+          X1 := SpX[I] + ImW[SpI[I]] - 1;  Y1 := SpY[I] + ImH[SpI[I]] - 1;
+        end;
+        if OI[I] >= 0 then
+        begin
+          if OX[I] < X0 then X0 := OX[I];
+          if OY[I] < Y0 then Y0 := OY[I];
+          T := OX[I] + ImW[OI[I]] - 1;  if T > X1 then X1 := T;
+          T := OY[I] + ImH[OI[I]] - 1;  if T > Y1 then Y1 := T;
+        end;
+        { one column to the left: a 1-px gap before a sprite is filled
+          instead of carrying a repair pair }
+        Add(X0 - 1, Y0, X1 + 2, Y1);
+      end;
+  for I := 0 to NDirty - 1 do Add(DX0[I], DY0[I], DX1[I], DY1[I]);
+  NDirty := 0;
+  repeat
+    Merged := False;
+    I := 0;
+    while I < NRect do
     begin
-      if (S >= U0) and (S < U0 + UW) then Buf[R, S - U0] := FixA[Y];
-      if (S + 1 >= U0) and (S + 1 < U0 + UW) then Buf[R, S + 1 - U0] := FixB[Y];
+      J := I + 1;
+      while J < NRect do
+      begin
+        if (RX0[I] <= RX1[J]) and (RX0[J] <= RX1[I]) and
+           (RY0[I] <= RY1[J]) and (RY0[J] <= RY1[I]) then
+        begin
+          if RX0[J] < RX0[I] then RX0[I] := RX0[J];
+          if RY0[J] < RY0[I] then RY0[I] := RY0[J];
+          if RX1[J] > RX1[I] then RX1[I] := RX1[J];
+          if RY1[J] > RY1[I] then RY1[I] := RY1[J];
+          Dec(NRect);
+          RX0[J] := RX0[NRect];  RY0[J] := RY0[NRect];
+          RX1[J] := RX1[NRect];  RY1[J] := RY1[NRect];
+          Merged := True;
+        end
+        else Inc(J);
+      end;
+      Inc(I);
     end;
+  until not Merged;
+  { the compose buffer holds 384 bytes: split wide rectangles }
+  I := 0;
+  while I < NRect do
+  begin
+    if (RX1[I] - RX0[I] + 1 > 256) and (NRect < MAX_RECT) then
+    begin
+      RX0[NRect] := RX0[I] + 256;  RX1[NRect] := RX1[I];
+      RY0[NRect] := RY0[I];  RY1[NRect] := RY1[I];
+      RX1[I] := RX0[I] + 255;
+      Inc(NRect);
+    end;
+    Inc(I);
+  end;
+END;
+
+PROCEDURE ComposeRects;
+{ every rectangle row: level bytes, all sprites touching it, repair;
+  the result goes to the pool for BlitRects }
+VAR
+  N, Y, I, J, R0, L, UW, Off, P, SY, NS, Last, T, K, XK, L1 : Integer;
+  SL : ARRAY[0..MAX_SPR - 1] OF Integer;
+  Any : Boolean;
+BEGIN
+  P := 0;
+  N := 0;
+  while N < NRect do
+  begin
+    UW := RX1[N] - RX0[N] + 1;
+    if P + UW * (RY1[N] - RY0[N] + 1) > POOL_SZ then
+    begin
+      NRect := N;                       { out of pool: drop the rest }
+      Exit;
+    end;
+    RPo[N] := P;
+    { the buffer starts at the block start (chip state) and ends where
+      the last sprite drawn into it has its repair margin and the
+      column after; sprites up to one column past the rectangle are
+      drawn because they change how a gap at its edge is filled }
+    R0 := RX0[N] - RX0[N] MOD BLK;
+    Last := RX1[N] + 1;
+    NS := 0;
+    for I := 0 to MAX_SPR - 1 do
+    begin
+      J := SpI[I];
+      if J >= 0 then
+        if (SpX[I] <= RX1[N] + 1) and (SpX[I] + ImW[J] > R0) and
+           (SpY[I] <= RY1[N]) and (SpY[I] + ImH[J] > RY0[N]) then
+        begin
+          SL[NS] := I;  Inc(NS);
+          T := SpX[I] + ImW[J] + 1;
+          if T > Last then Last := T;
+        end;
+    end;
+    if Last > LW - 1 then Last := LW - 1;
+    L := Last - R0 + 1;
+    Off := RX0[N] - R0;
+    K := R0 DIV CEG_SCR_W;  XK := R0 MOD CEG_SCR_W;
+    L1 := CEG_SCR_W - XK;
+    if L1 > L then L1 := L;
+    for Y := RY0[N] to RY1[N] do
+    begin
+      Move(Land[K]^[Y][XK], RowB, L1);
+      if L1 < L then Move(Land[K + 1]^[Y][0], RowB[L1], L - L1);
+      Any := False;
+      for J := 0 to NS - 1 do
+      begin
+        I := SL[J];
+        SY := Y - SpY[I];
+        if (SY >= 0) and (SY < ImH[SpI[I]]) then Any := True;
+      end;
+      if Any then
+      begin
+        Move(RowB, WRow, L);
+        MinK := 32767;  MaxK := -1;
+        for J := 0 to NS - 1 do
+        begin
+          I := SL[J];
+          SY := Y - SpY[I];
+          if (SY >= 0) and (SY < ImH[SpI[I]]) then
+            DrawRow(SpI[I], SpX[I], SpY[I], SY, R0, L);
+        end;
+        if MaxK >= 0 then
+        begin
+          { nothing changes left of the first covered pixel or more
+            than two columns right of the last one }
+          LookBack(MinK);
+          T := MaxK + 3;
+          if T > L then T := L;
+          RepairRow(T);
+          FillChar(CvRow[MinK], MaxK - MinK + 1, 0);
+        end;
+      end
+      else
+        Move(RowB, WRow, L);
+      if NeedFix[Y] then
+      begin
+        if (S >= R0) and (S < R0 + L) then WRow[S - R0] := FixA[Y];
+        if (S + 1 >= R0) and (S + 1 < R0 + L) then WRow[S + 1 - R0] := FixB[Y];
+      end;
+      Move(WRow[Off], Pool[P], UW);
+      Inc(P, UW);
+    end;
+    Inc(N);
+  end;
+END;
+
+PROCEDURE EndFrame;
+VAR I : Integer;
+BEGIN
+  for I := 0 to MAX_SPR - 1 do
+  begin
+    OI[I] := SpI[I];  OX[I] := SpX[I];  OY[I] := SpY[I];
+    Force[I] := False;
   end;
 END;
 
 {$IFDEF HARDWARE}
-PROCEDURE BlitBuf;
+PROCEDURE BlitRects;
 VAR
-  P, I0, I, R : Integer;
+  N, R, P, I0, UW, Q, Cnt, Src : Integer;
   Off : Word;
 BEGIN
-  for R := 0 to VH - 1 do
-    for P := 0 to 3 do
+  for N := 0 to NRect - 1 do
+  begin
+    UW := RX1[N] - RX0[N] + 1;
+    Q := RPo[N];
+    for R := RY0[N] to RY1[N] do
     begin
-      I0 := (P - (U0 AND 3)) AND 3;
-      if I0 < UW then
+      for P := 0 to 3 do
       begin
-        PortW[$3C4] := (1 SHL P) SHL 8 + $02;
-        Off := SCR_BASE + Word((U0 + I0) SHR 2) + Word(V0 + R) * BPR;
-        I := I0;
-        while I < UW do
+        I0 := (P - (RX0[N] AND 3)) AND 3;
+        if I0 < UW then
         begin
-          Mem[$A000 : Off] := Buf[R, I];
-          Inc(Off);
-          Inc(I, 4);
+          PortW[$3C4] := (1 SHL P) SHL 8 + $02;
+          Off := SCR_BASE + Word((RX0[N] + I0) SHR 2) + Word(R) * BPR;
+          Cnt := (UW - I0 + 3) SHR 2;
+          Src := Q + I0;
+          asm
+                mov     si, OFFSET Pool
+                add     si, Src
+                mov     ax, $A000
+                mov     es, ax
+                mov     di, Off
+                mov     cx, Cnt
+        @@1:    mov     al, [si]
+                mov     es:[di], al
+                inc     di
+                add     si, 4
+                loop    @@1
+          end;
         end;
       end;
+      Inc(Q, UW);
     end;
+  end;
+END;
+{$ELSE}
+PROCEDURE BlitRects;
+VAR N, R, I, UW, Q : Integer;
+BEGIN
+  for N := 0 to NRect - 1 do
+  begin
+    UW := RX1[N] - RX0[N] + 1;
+    Q := RPo[N];
+    for R := RY0[N] to RY1[N] do
+    begin
+      for I := 0 to UW - 1 do VramM[R, (RX0[N] + I) AND 511] := Pool[Q + I];
+      Inc(Q, UW);
+    end;
+  end;
 END;
 {$ENDIF}
 
 PROCEDURE ModelRow(Y : Integer; VAR Row : TCegRow);
-VAR I, C : Integer;
+{ preview: what VRAM shows in the visible window }
+VAR X : Integer;
 BEGIN
-  VisibleRow(Y, Row);
-  if (Y >= V0) and (Y < V0 + VH) then
-    for I := 0 to UW - 1 do
-    begin
-      C := U0 + I;
-      if (C >= S) and (C < S + CEG_SCR_W) then
-        Row[C - S] := Buf[Y - V0, I];
-    end;
-  if NeedFix[Y] then
-  begin
-    Row[0] := FixA[Y];
-    Row[1] := FixB[Y];
-  end;
+  {$IFDEF FRONTLINUX}
+  for X := 0 to CEG_SCR_W - 1 do Row[X] := VramM[Y, (S + X) AND 511];
+  {$ENDIF}
 END;
 
 { ===============================================================
@@ -1150,13 +1726,18 @@ END;
 CONST
   SC_ESC = $01;  SC_W = $11;  SC_A = $1E;  SC_S = $1F;  SC_D = $20;
   SC_F = $21;  SC_R = $13;  SC_T = $14;  SC_SPACE = $39;
+  SC_M = $32;  SC_B = $30;  SC_P = $19;
+  PIT_DIV = 1704;                    { 1193182 / 1704 = 700.2 Hz }
   SC_UP = $48;  SC_LEFT = $4B;  SC_RIGHT = $4D;  SC_DOWN = $50;
 
 VAR
   KeyDown, Pressed : ARRAY[0..127] OF Boolean;   { Pressed: latched new press }
   IdleT   : Integer;
   {$IFDEF HARDWARE}
-  OldInt9, OldExit : Pointer;
+  OldInt9, OldExit, OldInt8, OldExitT : Pointer;
+  TimerT  : LongInt;
+  FlipT   : LongInt;                     { timer at the last picture }
+  BiosAcc : Word;
   {$ELSE}
   Hold    : ARRAY[0..127] OF Integer;
   {$ENDIF}
@@ -1182,7 +1763,48 @@ BEGIN
   SetIntVec($09, OldInt9);
   ExitProc := OldExit;
 END;
+
+{ 700 Hz timer: the game runs one logic step per 10 ticks (one
+  70 Hz frame), whatever the frame rate; the BIOS clock still gets
+  its 18.2 Hz from the accumulator }
+PROCEDURE TimerInt; INTERRUPT;
+VAR Old : Word;
+BEGIN
+  Inc(TimerT);
+  Old := BiosAcc;
+  Inc(BiosAcc, PIT_DIV);
+  if BiosAcc < Old then
+  begin
+    asm
+        pushf
+        call    dword ptr OldInt8
+    end;
+  end
+  else
+    Port[$20] := $20;
+END;
+
+PROCEDURE TimerExit;
+BEGIN
+  asm cli end;
+  Port[$43] := $36;  Port[$40] := 0;  Port[$40] := 0;
+  SetIntVec($08, OldInt8);
+  asm sti end;
+  ExitProc := OldExitT;
+END;
 {$F-}
+
+PROCEDURE TimerInstall;
+BEGIN
+  TimerT := 0;  BiosAcc := 0;  FlipT := 0;
+  GetIntVec($08, OldInt8);
+  OldExitT := ExitProc;
+  ExitProc := @TimerExit;
+  asm cli end;
+  SetIntVec($08, @TimerInt);
+  Port[$43] := $36;  Port[$40] := Lo(PIT_DIV);  Port[$40] := Hi(PIT_DIV);
+  asm sti end;
+END;
 {$ENDIF}
 
 PROCEDURE KbdInstall;
@@ -1234,6 +1856,9 @@ BEGIN
         'R': K := SC_R;
         'T': K := SC_T;
         ' ': K := SC_SPACE;
+        'M': K := SC_M;
+        'B': K := SC_B;
+        'P': K := SC_P;
       end;
     if K <> 0 then
     begin
@@ -1318,8 +1943,8 @@ VAR T, M : STRING;
 BEGIN
   if AutoSpeed < 0 then M := 'RETURN' else M := '      ';
   if Grounded then T := 'landed' else T := '      ';
-  Status('HELI p1e ' + FpsStr + 'fps ' + THEME_NAME[Theme] + ' ' + T + ' ' + M,   { 40 columns }
-         'arrows fly R return T theme F fix Esc');
+  Status('HELI p2b ' + FpsStr + 'fps ' + THEME_NAME[Theme] + ' ' + T + ' ' + M,   { 40 columns }
+         'Space fire M bomb R ret T thm P pause');
 END;
 
 { ===============================================================
@@ -1389,6 +2014,8 @@ BEGIN
     if VY > 2 then VY := 2;
     if VY < -2 then VY := -2;
   end;
+  if KeyDown[SC_SPACE] or DoAuto then WantShoot := True;
+  if Hit(SC_M) or Hit(SC_B) or (DoAuto and (Tick MOD 30 = 0)) then WantBomb := True;
   HXw := HXw + VX;
   HY := HY + VY;
   if HXw < HW_ DIV 2 + 1 then HXw := HW_ DIV 2 + 1;
@@ -1428,6 +2055,296 @@ BEGIN
   if S > MAX_S then S := MAX_S;
 END;
 
+{ ===============================================================
+  Objects and projectiles (phase 2: enough game to load the
+  compositor; damage, score and game states follow in phase 3)
+  =============================================================== }
+{$IFDEF FPC} {$PUSH} {$Q-} {$R-} {$ENDIF}
+FUNCTION Rnd(N : Integer) : Integer;
+BEGIN
+  RndS := RndS * 1103515245 + 12345;     { wraps, as in TP }
+  Rnd := Integer((RndS SHR 16) AND $7FFF) MOD N;
+END;
+{$IFDEF FPC} {$POP} {$ENDIF}
+
+FUNCTION GroundAt(X : Integer) : Integer;
+BEGIN
+  if X < 0 then X := 0;
+  if X > LW - 1 then X := LW - 1;
+  GroundAt := GroundY[X];
+END;
+
+FUNCTION FreeSpot(X, W : Integer) : Boolean;
+VAR I : Integer;
+BEGIN
+  FreeSpot := True;
+  for I := 0 to NObj - 1 do
+    if (X < ObX[I] + ImW[ObIm[I]] + 2 + 6) and (ObX[I] < X + W + 2 + 6) then
+      FreeSpot := False;
+END;
+
+PROCEDURE PlaceObjects;
+{ heli-rescue: guns and civilians at random between x 600 and 3700
+  (here 240 .. 1480), on the ground; boxes kept apart so that their
+  patches never touch }
+VAR I, X, T : Integer;
+BEGIN
+  NObj := 0;  SavTop := 0;
+  for I := 0 to N_GUNS - 1 do
+  begin
+    T := 0;
+    repeat
+      X := 240 + Rnd(1240);  Inc(T);
+    until FreeSpot(X, ImW[IM_GUN]) or (T > 200);
+    GunX[I] := X;
+    GunY[I] := GroundAt(X + 6) - ImH[IM_GUN] + 1;
+    GunHP[I] := 3;  GunCD[I] := Rnd(50);
+    GunObj[I] := PatchObj(IM_GUN, GunX[I], GunY[I]);
+  end;
+  for I := 0 to N_CIVS - 1 do
+  begin
+    T := 0;
+    repeat
+      X := 240 + Rnd(1240);  Inc(T);
+    until FreeSpot(X, ImW[IM_CIV]) or (T > 200);
+    CivX[I] := X;
+    CivY[I] := GroundAt(X + 3) - ImH[IM_CIV] + 1;
+    CivSt[I] := 0;
+    CivObj[I] := PatchObj(IM_CIV, CivX[I], CivY[I]);
+  end;
+END;
+
+FUNCTION FreeSlot(A, N : Integer) : Integer;
+VAR I, R : Integer;
+BEGIN
+  R := -1;
+  for I := A + N - 1 downto A do
+    if SpI[I] < 0 then R := I;
+  FreeSlot := R;
+END;
+
+PROCEDURE Explode(CX, CY : Integer);
+VAR I : Integer;
+BEGIN
+  I := FreeSlot(SL_EXP, N_EXP);
+  if I < 0 then Exit;
+  ExT[I] := 0;  ExCX[I] := CX;  ExCY[I] := CY;
+  SpI[I] := IM_EXP;
+  SpX[I] := CX - EXP_R[0];  SpY[I] := CY - EXP_R[0];
+END;
+
+PROCEDURE KillGun(G : Integer);
+BEGIN
+  GunHP[G] := 0;
+  UnpatchObj(GunObj[G]);
+  Explode(GunX[G] + 6, GunY[G] + 5);
+END;
+
+PROCEDURE Shoot;
+{ heli-rescue's fan of 1..5 bullets (1 + passengers / 2), 25 degrees,
+  down and forward }
+VAR N, K, I : Integer;
+  A, St, Bs : TFloat;
+BEGIN
+  N := FirePower;
+  if N > 1 then St := 25.0 * Pi / 180.0 / (N - 1) else St := 0.0;
+  if Face = 0 then Bs := Pi / 4.0 else Bs := 3.0 * Pi / 4.0;
+  for K := 0 to N - 1 do
+  begin
+    I := FreeSlot(SL_BUL, N_BUL);
+    if I >= 0 then
+    begin
+      if N > 1 then A := Bs - 12.5 * Pi / 180.0 + St * K else A := Bs;
+      { 14.14 px/frame at 800 x 600, 60 Hz -> 0.343 / 0.263 here }
+      BuVX[I] := Round(14.142 * Cos(A) * 0.343 * 16.0);
+      BuVY[I] := Round(14.142 * Sin(A) * 0.263 * 16.0);
+      BuX[I] := (HXw - 1) * 16;  BuY[I] := (HY + HH_) * 16;
+      SpI[I] := IM_BUL;
+      SpX[I] := HXw - 1;  SpY[I] := HY + HH_;
+    end;
+  end;
+END;
+
+PROCEDURE DropBomb;
+VAR I : Integer;
+BEGIN
+  I := FreeSlot(SL_BOMB, N_BOMB);
+  if I < 0 then Exit;
+  BuX[I] := (HXw - 2) * 16;  BuY[I] := (HY + HH_) * 16;
+  BuVX[I] := 0;  BuVY[I] := 28;          { 1.75 px per frame }
+  SpI[I] := IM_BOMB;
+  SpX[I] := HXw - 2;  SpY[I] := HY + HH_;
+END;
+
+PROCEDURE GunFire(G : Integer);
+VAR I : Integer;
+  DX, DY, D : TFloat;
+BEGIN
+  I := FreeSlot(SL_EB, N_EB);
+  if I < 0 then Exit;
+  DX := HXw - (GunX[G] + 6);
+  DY := (HY + HH_ DIV 2) - GunY[G];
+  D := Sqrt(DX * DX + DY * DY);
+  if D < 1.0 then D := 1.0;
+  BuVX[I] := Round(DX / D * 1.4 * 16.0);
+  BuVY[I] := Round(DY / D * 1.4 * 16.0);
+  BuX[I] := (GunX[G] + 5) * 16;  BuY[I] := (GunY[G] - 2) * 16;
+  SpI[I] := IM_EBUL;
+  SpX[I] := GunX[G] + 5;  SpY[I] := GunY[G] - 2;
+END;
+
+FUNCTION Gone(X, Y, W, H : Integer) : Boolean;
+{ out of the loaded columns, off the bottom, or into the ground }
+BEGIN
+  Gone := (X < S) or (X + W > LoR) or (Y < 0) or (Y + H > ROWS) or
+          (Y + H > GroundAt(X + W DIV 2));
+END;
+
+PROCEDURE UpdateObjects;
+VAR I, G, X, Y, R, D : Integer;
+  Hit : Boolean;
+BEGIN
+  if ShootCD > 0 then Dec(ShootCD);
+  if BombCD > 0 then Dec(BombCD);
+  if StressFire then FirePower := 5
+  else
+  begin
+    FirePower := 1 + Aboard DIV 2;
+    if FirePower > 5 then FirePower := 5;
+  end;
+  if WantShoot and (ShootCD = 0) then
+  begin
+    Shoot;  ShootCD := 9;
+  end;
+  if WantBomb and (BombCD = 0) then
+  begin
+    DropBomb;  BombCD := 23;
+  end;
+  WantShoot := False;  WantBomb := False;
+
+  { player bullets: hit a gun or vanish }
+  for I := SL_BUL to SL_BUL + N_BUL - 1 do
+    if SpI[I] >= 0 then
+    begin
+      Inc(BuX[I], BuVX[I]);  Inc(BuY[I], BuVY[I]);
+      X := BuX[I] DIV 16;  Y := BuY[I] DIV 16;
+      SpX[I] := X;  SpY[I] := Y;
+      Hit := False;
+      for G := 0 to N_GUNS - 1 do
+        if (GunHP[G] > 0) and (X + 2 > GunX[G] + 2) and (X < GunX[G] + 10) and
+           (Y + 4 > GunY[G]) and (Y < GunY[G] + 10) then
+        begin
+          Hit := True;
+          Dec(GunHP[G]);
+          if GunHP[G] = 0 then KillGun(G);
+        end;
+      if Hit or Gone(X, Y, 2, 4) then SpI[I] := -1;
+    end;
+
+  { bombs: explode on the ground, destroy guns within 20 px }
+  for I := SL_BOMB to SL_BOMB + N_BOMB - 1 do
+    if SpI[I] >= 0 then
+    begin
+      Inc(BuY[I], BuVY[I]);
+      X := BuX[I] DIV 16;  Y := BuY[I] DIV 16;
+      SpX[I] := X;  SpY[I] := Y;
+      if Y + 6 >= GroundAt(X + 2) then
+      begin
+        SpI[I] := -1;
+        Explode(X + 2, GroundAt(X + 2) - 4);
+        for G := 0 to N_GUNS - 1 do
+          if (GunHP[G] > 0) and (Abs(GunX[G] + 6 - (X + 2)) < 20) then KillGun(G);
+      end
+      else if Y > ROWS then SpI[I] := -1;
+    end;
+
+  { guns fire at the helicopter when it is airborne and in range }
+  for G := 0 to N_GUNS - 1 do
+    if GunHP[G] > 0 then
+    begin
+      if GunCD[G] > 0 then Dec(GunCD[G]);
+      if (GunX[G] >= S - 20) and (Abs(GunX[G] + 6 - HXw) <= 120) and
+         not Grounded and (GunCD[G] = 0) then
+      begin
+        GunCD[G] := 52;
+        GunFire(G);
+      end;
+    end;
+
+  { enemy bullets }
+  for I := SL_EB to SL_EB + N_EB - 1 do
+    if SpI[I] >= 0 then
+    begin
+      Inc(BuX[I], BuVX[I]);  Inc(BuY[I], BuVY[I]);
+      X := BuX[I] DIV 16;  Y := BuY[I] DIV 16;
+      SpX[I] := X;  SpY[I] := Y;
+      if Gone(X, Y, 3, 3) or ((Abs(X + 1 - HXw) < 11) and (Y + 1 >= HY) and
+         (Y + 1 < HY + HH_)) then SpI[I] := -1;
+    end;
+
+  { explosions: 5 frames of 4 ticks }
+  for I := SL_EXP to SL_EXP + N_EXP - 1 do
+    if SpI[I] >= 0 then
+    begin
+      Inc(ExT[I]);
+      D := ExT[I] DIV 4;
+      if D > 4 then SpI[I] := -1
+      else
+      begin
+        R := EXP_R[D];
+        SpI[I] := IM_EXP + D;
+        SpX[I] := ExCX[I] - R;  SpY[I] := ExCY[I] - R;
+      end;
+    end;
+
+  { civilians run to the landed helicopter and board it }
+  for I := 0 to N_CIVS - 1 do
+  begin
+    G := SL_CIV + I;
+    if (CivSt[I] = 0) and Grounded and (Abs(CivX[I] + 3 - HXw) < 48) then
+    begin
+      UnpatchObj(CivObj[I]);
+      CivSt[I] := 1;
+      SpI[G] := IM_CIV;  SpX[G] := CivX[I];  SpY[G] := CivY[I];
+    end
+    else if CivSt[I] = 1 then
+    begin
+      if Grounded then
+      begin
+        D := HXw - (CivX[I] + 3);
+        if Abs(D) < 3 then
+        begin
+          CivSt[I] := 2;  SpI[G] := -1;  Inc(Aboard);
+        end
+        else
+        begin
+          if (Tick AND 3) <> 0 then
+            if D > 0 then Inc(CivX[I]) else Dec(CivX[I]);
+          CivY[I] := GroundAt(CivX[I] + 3) - ImH[IM_CIV] + 1;
+          SpI[G] := IM_CIV + (Tick SHR 3) AND 1;
+          SpX[G] := CivX[I];  SpY[G] := CivY[I];
+        end;
+      end
+      else SpI[G] := IM_CIV;
+    end;
+  end;
+
+  { the helicopter }
+  SpI[0] := IM_HELI + Face * 2 + Rotor;
+  SpX[0] := HXw - HW_ DIV 2;  SpY[0] := HY;
+END;
+
+PROCEDURE ForceTouched(A, B : Integer);
+{ sprites over columns [A, B], which were just rewritten from the
+  level, must be drawn again this frame }
+VAR I : Integer;
+BEGIN
+  if A > B then Exit;
+  for I := 0 to MAX_SPR - 1 do
+    if (SpI[I] >= 0) and (SpX[I] <= B) and (SpX[I] + ImW[SpI[I]] + 1 >= A) then
+      Force[I] := True;
+END;
+
 {$IFDEF FRONTLINUX}
 PROCEDURE DrawPreview;
 VAR
@@ -1443,34 +2360,81 @@ END;
 {$ENDIF}
 
 PROCEDURE Advance(Sync : Boolean);
+{ Steps logic steps (one per 70 Hz frame of real time), then one
+  picture }
 VAR Moved, Early : Boolean;
+  A0, K : Integer;
+  TNow : LongInt;
 BEGIN
-  MoveHeli;
-  Camera;
+  for K := 1 to Steps do
+  begin
+    MoveHeli;
+    Camera;
+    UpdateObjects;
+  end;
   Moved := S <> OldS;
+  A0 := LoR;
   StreamView;
-  if Moved then ComputeFix;
-  ComposeSprite;
-  PatchBuf;
+  if LandChanged then
+  begin
+    TrackOk := False;  LandChanged := False;
+    ComputeFix;
+  end
+  else if Moved then ComputeFix;
+  { sprites over columns that were rewritten from the level }
+  if Moved then
+  begin
+    if S > OldS then ForceTouched(A0 + 1, LoR)
+    else
+    begin
+      ForceTouched(S, OldS - 1);
+      ForceTouched(OldS, OldS + 1);
+    end;
+  end;
+  BuildRects;
+  ComposeRects;
   {$IFDEF HARDWARE}
   { the new pair may go in during the display unless it lands on the
     old frame's left-edge pair (camera 1 px left) }
   Early := Moved and ((S > OldS) or (OldS - S >= 2));
-  if Sync then WaitDisplay;
+  if Sync then
+  begin
+    { 35 fps: a new picture only every second retrace.  Wait until
+      1.5 frames (15 timer ticks) have passed since the last one; the
+      next retrace is then the second one, or the third one if this
+      picture took too long. }
+    repeat
+      asm cli end;
+      TNow := TimerT;
+      asm sti end;
+    until TNow - FlipT >= 15;
+    WaitDisplay;
+  end;
   SetStart;
   if Early then PutFix;
-  if Sync then WaitRetrace;
+  if Sync then
+  begin
+    WaitRetrace;
+    asm cli end;
+    FlipT := TimerT;
+    asm sti end;
+  end;
   SetPan;
   if Moved and (OldS > S) then PutOld;
   if Moved and not Early then PutFix;
-  BlitBuf;
+  BlitRects;
   {$ELSE}
+  if Moved and (OldS > S) then PutOld;
+  if Moved then PutFix;
+  BlitRects;
   if Sync then
   begin
     DrawPreview;
     WaitRetrace;
+    WaitRetrace;                               { 35 fps }
   end;
   {$ENDIF}
+  EndFrame;
   OldS := S;
   OldNeed := NeedFix;
 END;
@@ -1572,6 +2536,83 @@ BEGIN
 END;
 {$ENDIF}
 
+{$IFDEF FRONTLINUX}
+PROCEDURE CompCheck;
+{ preview arg C: 2400 frames (forward, landing, forward, return);
+  every frame the incrementally built VRAM model is compared with a
+  composition of the whole visible window from scratch }
+VAR
+  N, Y, X, I, R0, L, SY : Integer;
+  Bad, BadF : LongInt;
+  First : Boolean;
+BEGIN
+  StressFire := True;
+  Bad := 0;  BadF := 0;  First := True;
+  for N := 1 to 2400 do
+  begin
+    if (N = 601) or (N = 751) then
+      for I := N_CIVS - 1 downto 0 do                { land next to a civilian }
+        if (CivSt[I] = 0) and (CivX[I] > S + 20) and (CivX[I] < LW - 60) then
+          HXw := CivX[I] + 30;
+    if (N > 600) and (N <= 900) then
+    begin
+      DoAuto := False;  IdleT := 0;
+      KeyDown[SC_DOWN] := (N MOD 150) < 120;
+      KeyDown[SC_SPACE] := (N MOD 150) >= 120;
+    end
+    else
+    begin
+      KeyDown[SC_DOWN] := False;  KeyDown[SC_SPACE] := False;
+      if N = 901 then DoAuto := True;
+    end;
+    if N = 1601 then AutoSpeed := SCROLL_RETURN;
+    { from frame 1200 on, 1 to 3 logic steps per picture, as when the
+      386 falls behind the retrace }
+    if N > 1200 then Steps := 1 + (N DIV 7) MOD 3 else Steps := 1;
+    Advance(False);
+    R0 := S - S MOD BLK;
+    L := S + 340;
+    if L > LW then L := LW;
+    L := L - R0;
+    for Y := 0 to ROWS - 1 do
+    begin
+      GetSeg(Y, R0, L, RowB);
+      Move(RowB, WRow, L);
+      for I := 0 to MAX_SPR - 1 do
+        if SpI[I] >= 0 then
+        begin
+          SY := Y - SpY[I];
+          if (SY >= 0) and (SY < ImH[SpI[I]]) then
+            DrawRow(SpI[I], SpX[I], SpY[I], SY, R0, L);
+        end;
+      LookBack(0);                               { full simulation }
+      RepairRow(L);
+      FillChar(CvRow, SizeOf(CvRow), 0);
+      if NeedFix[Y] then
+      begin
+        WRow[S - R0] := FixA[Y];  WRow[S + 1 - R0] := FixB[Y];
+      end;
+      for X := 0 to CEG_SCR_W - 2 do
+        if WRow[S - R0 + X] <> VramM[Y, (S + X) AND 511] then
+        begin
+          Inc(Bad);
+          if First then
+          begin
+            WriteLn('first mismatch: frame ', N, ' S=', S, ' y=', Y, ' x=', X,
+                    ' want ', WRow[S - R0 + X], ' have ', VramM[Y, (S + X) AND 511]);
+            First := False;
+          end;
+        end;
+    end;
+    if Bad > 0 then Inc(BadF);
+  end;
+  Steps := 1;
+  WriteLn('HELICEG compositor check: 2400 frames, wrong pixels ', Bad,
+          ', aboard ', Aboard, ', guns left ', GunHP[0] > 0, GunHP[1] > 0,
+          GunHP[2] > 0, GunHP[3] > 0, GunHP[4] > 0);
+END;
+{$ENDIF}
+
 PROCEDURE Verify;
 { arg V: 400 frames forward, 300 frames return mode, autopilot }
 VAR
@@ -1579,6 +2620,7 @@ VAR
   N, Y, X : Integer;
   Row : TCegRow;
 BEGIN
+  StressFire := True;
   DoAuto := True;
   for N := 1 to 700 do
   begin
@@ -1607,7 +2649,9 @@ END;
 PROCEDURE Bench;
 CONST
   PNAME : ARRAY[1..5] OF STRING[24] = ('stream columns         ', '+ ComputeFix           ',
-    '+ PutFix               ', '+ compose + patch      ', '+ blit                 ');
+    '+ PutFix               ', '+ objects + compose    ', '+ blit                 ');
+  SNAME : ARRAY[1..4] OF STRING[24] = ('objects                ', '+ rectangles           ',
+    '+ compose              ', '+ blit                 ');
 VAR
   F : Text;
   N, P : Integer;
@@ -1627,7 +2671,8 @@ VAR
 BEGIN
   Assign(F, 'HELICEG.BEN');
   Rewrite(F);
-  WriteLn(F, 'HELICEG p1e bench, no retrace wait, autopilot');
+  WriteLn(F, 'HELICEG p2 bench, no retrace wait, autopilot, full fire (5 bullets)');
+  StressFire := True;
   DoAuto := True;
   AutoSpeed := SCROLL_NORMAL;
   Sync0;
@@ -1655,11 +2700,37 @@ BEGIN
       StreamView;
       if P >= 2 then ComputeFix;
       if P >= 3 then begin PutOld;  PutFix; end;
-      if P >= 4 then begin ComposeSprite;  PatchBuf; end;
-      if P >= 5 then BlitBuf;
+      if P >= 4 then
+      begin
+        UpdateObjects;  BuildRects;  ComposeRects;
+      end;
+      if P >= 5 then BlitRects;
+      if P >= 4 then EndFrame;
       OldS := S;  OldNeed := NeedFix;
     end;
     WriteLn(F, '  ', PNAME[P], Ms(190) : 0 : 2);
+  end;
+  StressFire := False;
+  AutoSpeed := SCROLL_NORMAL;
+  S := 0;  HXw := 140;  FullLoad;
+  Sync0;
+  for N := 1 to 400 do Advance(False);
+  WriteLn(F, 'forward, 1 bullet per shot ms/frame: ', Ms(400) : 0 : 2, '  (S = ', S, ')');
+  StressFire := True;
+  WriteLn(F, 'camera still, full fire, cumulative parts (ms/frame):');
+  AutoSpeed := 0;
+  for P := 1 to 4 do
+  begin
+    Sync0;
+    for N := 1 to 200 do
+    begin
+      MoveHeli;  UpdateObjects;
+      if P >= 2 then BuildRects;
+      if P >= 3 then ComposeRects;
+      if P >= 4 then BlitRects;
+      if P >= 2 then EndFrame;
+    end;
+    WriteLn(F, '  ', SNAME[P], Ms(200) : 0 : 2, '  (rects ', NRect, ')');
   end;
   WriteLn(F, 'one frame at 70 Hz: 14.29 ms');
   Close(F);
@@ -1676,7 +2747,8 @@ VAR
 {$ENDIF}
 BEGIN
   FixOn := True;  Paused := False;  DoBench := False;  DoVerify := False;
-  Fresh := False;  DoLevel := False;  DoCheck := False;
+  Fresh := False;  DoLevel := False;  DoCheck := False;  DoComp := False;
+  DoExitTest := False;  NFrames := 0;  NSteps := 0;
   for I := 1 to ParamCount do
   begin
     Arg := ParamStr(I);
@@ -1686,6 +2758,8 @@ BEGIN
     if UpCase(Arg[1]) = 'R' then Fresh := True;
     if UpCase(Arg[1]) = 'L' then DoLevel := True;
     if UpCase(Arg[1]) = 'T' then DoCheck := True;
+    if UpCase(Arg[1]) = 'C' then DoComp := True;
+    if UpCase(Arg[1]) = 'X' then DoExitTest := True;
   end;
   {$IFDEF HARDWARE}
   if MaxAvail < LongInt(SizeOf(TBg)) * NCH + 1024 then
@@ -1705,7 +2779,7 @@ BEGIN
   FontSeg := Reg.ES;  FontOfs := Reg.BP;
   ModeX;
 {$ELSE}
-  WindowTitle := 'HELICEG  heli-rescue on CEG Mode 15 (phase 1)';
+  WindowTitle := 'HELICEG  heli-rescue on CEG Mode 15 (phase 2)';
   GraphDriver := VESA;
   GraphMode   := CEG_M_VESA_32BPP;
   InitGraph(GraphDriver, GraphMode, '');
@@ -1720,16 +2794,27 @@ BEGIN
   SetCegMode(CEG_D + EDP_ON);
   Theme := 0;
   LoadTheme;
-  BuildSprite;
+  BuildImages;
   FpsStr := '--';
+  Steps := 1;
   AutoSpeed := SCROLL_NORMAL;
   DoAuto := True;  IdleT := 0;  Tick := 0;
   Grounded := False;
   S := 0;
   HXw := 140;  HY := 50;  Face := 0;  Rotor := 0;
-  HaveOld := False;
+  for I := 0 to MAX_SPR - 1 do
+  begin
+    SpI[I] := -1;  OI[I] := -1;  Force[I] := False;
+  end;
+  NDirty := 0;  NRect := 0;  LandChanged := False;
+  FillChar(CvRow, SizeOf(CvRow), 0);
+  ShootCD := 0;  BombCD := 0;  Aboard := 0;  FirePower := 1;  StressFire := False;
+  WantShoot := False;  WantBomb := False;
+  RndS := 12345;
   Status('HELICEG: building the level (first start only)...', '');
   GetLevel(Fresh);
+  PlaceObjects;
+  LandChanged := False;
   ShowStatus;
 
   FullLoad;
@@ -1738,11 +2823,20 @@ BEGIN
   SetPan;
   {$ENDIF}
   KbdInstall;
+  {$IFDEF HARDWARE}
+  TimerInstall;
+  {$ENDIF}
 
   {$IFDEF FRONTLINUX}
   if DoCheck then
   begin
     EdgeCheck;
+    CloseGraph;
+    Halt;
+  end;
+  if DoComp then
+  begin
+    CompCheck;
     CloseGraph;
     Halt;
   end;
@@ -1770,8 +2864,21 @@ BEGIN
 
   {$IFDEF HARDWARE}
   T0 := Ticks;  F0 := 0;
+  asm cli end;
+  LastT := TimerT;
+  asm sti end;
+  TX0 := Ticks;
   {$ENDIF}
   repeat
+    {$IFDEF HARDWARE}
+    asm cli end;
+    NowT := TimerT;
+    asm sti end;
+    Steps := (NowT - LastT + 5) DIV 10;
+    if Steps < 1 then Steps := 1;
+    if Steps > 4 then Steps := 4;
+    LastT := NowT;
+    {$ENDIF}
     KbdPoll;
     if Hit(SC_F) then
     begin
@@ -1801,7 +2908,7 @@ BEGIN
       LoadTheme;
       ShowStatus;
     end;
-    if Hit(SC_SPACE) then Paused := not Paused;
+    if Hit(SC_P) then Paused := not Paused;
     if not Paused then
     begin
       I := Ord(Grounded);
@@ -1819,7 +2926,19 @@ BEGIN
       T0 := Ticks;  F0 := 0;
     end;
     {$ENDIF}
-  until KeyDown[SC_ESC];
+    Inc(NFrames);  Inc(NSteps, Steps);
+  until KeyDown[SC_ESC] or (DoExitTest and (NFrames >= 1400));
+  {$IFDEF HARDWARE}
+  if DoExitTest then
+  begin
+    { arg X: the real loop for 1400 pictures, then a report }
+    Assign(FT, 'HELICEG.FPS');
+    Rewrite(FT);
+    WriteLn(FT, 'HELICEG p2 main loop: ', NFrames, ' pictures, ', NSteps, ' logic steps, ',
+            (Ticks - TX0) / 18.2065 : 0 : 1, ' s, timer ', TimerT / 700.2 : 0 : 1, ' s');
+    Close(FT);
+  end;
+  {$ENDIF}
 
   SetCegMode(NO_CEG);
   {$IFDEF HARDWARE}
