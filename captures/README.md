@@ -80,3 +80,8 @@ character 3) at 34.9 fps, mission complete over the dimmed scene, high scores.
 `bench/HELICEG_p3_GCK.TXT` (`HELICEG G`, scripted session through every
 screen), `bench/HELICEG_p3.HI` (the author's first ten games, best 2100,
 rank 2 reached).  `vram/HELICEG_HW_p3`: the same 23 bytes as p1d/p2 differ.
+
+`bench/HELICEG_p4_GCK.TXT` (`HELICEG G`, phase 4 with sound): the IRQ test
+found the card on IRQ 5 (BLASTER said 7), 103 of 103 effects ended with their
+interrupt; pictures 2 to 120 of a game take 20 timer ticks (35 fps) with a few
+of 30.

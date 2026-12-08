@@ -55,8 +55,11 @@ guess (Mode D model) -- only the real screen answers the questions.
 A phone photo of pages 1 and 2 helps if the capture device does not
 handle 800x600.
 
-HELICEG (heli-rescue port, phase 3, Mode 15, Mode X 320x200)
+HELICEG (heli-rescue port, phase 4, Mode 15, Mode X 320x200)
 ------------------------------------------------------------
+Sound: HELI1.OPL and HELI2.OPL (made on Linux by MKOPL.PY from the
+VGZ tunes) play on the Sound Blaster's YM3812; effects through the
+Sound Blaster DSP (BLASTER variable).  Arg Q: no sound.
 Port of heli-rescue (GPL v2): fly over the 1600 px level, land next
 to civilians to pick them up, destroy guns with bullets (fan of
 1 + passengers / 2) and bombs, then fly back and land on the
@@ -69,7 +72,7 @@ F left-edge fix, P pause, Esc back to the title.
 Args: G scripted session (HELICEG.GCK), V verify (HELICEG.VRM),
 B benchmark (HELICEG.BEN), X main loop test (HELICEG.FPS),
 R re-render the level.
-Build: in GO.BAT (needs CEGF8.INC).  Run: CAPHC3.BAT.  The first
+Build: in GO.BAT (needs CEGF8.INC, HELISND.INC).  Run: CAPHC4.BAT.  The first
 start computes the level (1 to 2 minutes) and saves it to
 HELICEG.LND.
 

@@ -1,5 +1,5 @@
 {===================================================================
-  HELICEG.PAS -- heli-rescue for the 386 with CEG (phase 3)
+  HELICEG.PAS -- heli-rescue for the 386 with CEG (phase 4)
 
   A port of heli-rescue (Python/pygame) to a 386DX-25 with the Edsun
   CEG RAM-DAC in Mode D (Mode 15), Mode X hardware scrolling.
@@ -53,6 +53,14 @@
     - test modes (B, V, X, C, T, L) play phase 2's fixed game:
       autopilot, no damage, unlimited bombs
 
+  Phase 4: sound (HELISND.INC).
+    - music on the Sound Blaster's YM3812 from the 700 Hz timer:
+      HELI1.OPL on the title and in the game, HELI2.OPL on even New
+      Game+ ranks; made from VGM/VGZ tunes by MKOPL.PY.  The music
+      stops on the result screens, as in heli-rescue.
+    - heli-rescue's effects (shot, bomb, explosion, hit, pickup,
+      victory jingle) as 8-bit samples by DMA; BLASTER variable.
+
   Keys:  title: Space start, Tab high scores, T theme, Esc quit
          game:  arrows or W A S D fly, Space fire, M or B bomb,
                 T theme, F left-edge fix, P pause, Esc title
@@ -61,11 +69,13 @@
             return), visible window from VRAM to HELICEG.VRM
          X  the real main loop for 1400 pictures, report in
             HELICEG.FPS
+         Q  no sound
          G  a scripted session through every screen (report in
             HELICEG.GCK; the preview also checks every picture)
          R  re-render the level      N  left-edge fix off
          preview only: T edge check, C compositor check, L level
-         images
+         images, M music writes to HELICEG.MUS (compare with
+         MKOPL.PY --log)
 
   Copyright (C) 2026  Thomas Hass
   This program is free software; you can redistribute it and/or
@@ -230,7 +240,7 @@ VAR
   S, OldS, LoL, LoR : Integer;    { scroll, last fix, loaded columns }
   AutoSpeed, Theme, Steps : Integer;
   NFrames, NSteps : LongInt;
-  Ready, Quit, DoGame : Boolean;
+  Ready, Quit, DoGame, Quiet, DoMusic : Boolean;
   FixOn, Paused, DoBench, DoVerify, Fresh, DoAuto, DoLevel, DoCheck, DoComp, DoExitTest : Boolean;
   Arg     : STRING;
   I       : Integer;
@@ -1829,6 +1839,8 @@ VAR
   Hold    : ARRAY[0..127] OF Integer;
   {$ENDIF}
 
+{$I HELISND.INC}
+
 {$IFDEF HARDWARE}
 {$F+}
 PROCEDURE KbdInt; INTERRUPT;
@@ -1858,6 +1870,7 @@ PROCEDURE TimerInt; INTERRUPT;
 VAR Old : Word;
 BEGIN
   Inc(TimerT);
+  MusicTick;
   Old := BiosAcc;
   Inc(BiosAcc, PIT_DIV);
   if BiosAcc < Old then
@@ -1873,6 +1886,8 @@ END;
 
 PROCEDURE TimerExit;
 BEGIN
+  MusOn := False;
+  if HasOpl then OplSilence;
   asm cli end;
   Port[$43] := $36;  Port[$40] := 0;  Port[$40] := 0;
   SetIntVec($08, OldInt8);
@@ -2290,6 +2305,7 @@ BEGIN
   Explode(GunX[G] + 6, GunY[G] + 5);
   Inc(GunsKilled);
   AddScore(200);
+  Sfx(SFX_EXPL);
 END;
 
 PROCEDURE Damage;
@@ -2298,6 +2314,7 @@ BEGIN
   if TestMode or NoDamage or Dead or (Invul > 0) then Exit;
   Dec(HP);
   Invul := 35;
+  Sfx(SFX_HIT);
   Explode(HXw, HY + HH_ DIV 2);
   StatusDirty := True;
   if HP <= 0 then
@@ -2345,6 +2362,7 @@ BEGIN
     Dec(Bombs);
     StatusDirty := True;
   end;
+  Sfx(SFX_BOMB);
   BuX[I] := (HXw - 2) * 16;  BuY[I] := (HY + HH_) * 16;
   BuVX[I] := 0;  BuVY[I] := 28;          { 1.75 px per frame }
   SpI[I] := IM_BOMB;
@@ -2390,6 +2408,7 @@ BEGIN
   if WantShoot and (ShootCD = 0) then
   begin
     Shoot;  ShootCD := 9;
+    Sfx(SFX_SHOOT);
   end;
   if WantBomb and (BombCD = 0) then
   begin
@@ -2427,6 +2446,7 @@ BEGIN
       begin
         SpI[I] := -1;
         Explode(X + 2, GroundAt(X + 2) - 4);
+        Sfx(SFX_EXPL);
         for G := 0 to NGuns - 1 do
           if (GunHP[G] > 0) and (Abs(GunX[G] + 6 - (X + 2)) < 20) then KillGun(G);
       end
@@ -2498,6 +2518,7 @@ BEGIN
         begin
           CivSt[I] := 2;  SpI[G] := -1;  Inc(Aboard);
           AddScore(100);
+          Sfx(SFX_PICK);
           if (Aboard = NCivs) and not TestMode then
           begin
             { all on board: heli-rescue scrolls back to the base }
@@ -2702,12 +2723,16 @@ BEGIN
   if Sync then
   begin
     WaitRetrace;
+    { no interrupt from here until the old left-edge pair is back: the
+      music writes in the timer interrupt would make these late, and
+      late ones show as streaks at the left edge.  About 1 ms at most,
+      shorter than one timer tick, so no tick is lost. }
     asm cli end;
     FlipT := TimerT;
-    asm sti end;
   end;
   SetPan;
   if Moved and (OldS > S) then PutOld;
+  asm sti end;
   if Moved and not Early then PutFix;
   BlitRects;
   {$ELSE}
@@ -2780,16 +2805,24 @@ BEGIN
 END;
 
 PROCEDURE Refresh;
-{ a new screen: the whole window again from the level bytes (one long
-  picture, about 0.14 s on the 386), then every sprite redrawn }
+{ a new screen: the whole window again from the level bytes (about
+  0.14 s on the 386, more than 9 pictures), then every sprite redrawn.
+  The palette is black meanwhile, so the half-written window is never
+  seen; start address and panning change in step with the retrace, as
+  in every picture.  LoadTheme brings the colours back. }
 VAR I : Integer;
 BEGIN
   ClearTexts;
+  DimPal(0);
   FullLoad;
   {$IFDEF HARDWARE}
+  WaitDisplay;
   SetStart;
+  WaitRetrace;
   SetPan;
+  T0 := Ticks;  F0 := 0;                 { fps of the new screen only }
   {$ENDIF}
+  LoadTheme;
   for I := 0 to MAX_SPR - 1 do
   begin
     OI[I] := -1;  Force[I] := False;
@@ -2883,6 +2916,7 @@ BEGIN
     Refresh;
   end;
   TitleTexts;
+  MusicStart(1);
   WaitKeysUp;
 END;
 
@@ -2921,10 +2955,12 @@ END;
 
 PROCEDURE EnterResult(Won : Boolean);
 BEGIN
+  MusicStop;                             { heli-rescue stops the music }
   if Won then
   begin
     AddScore(500);
     State := GS_WIN;
+    Sfx(SFX_WIN);
   end
   else State := GS_OVER;
   AddHisc;
@@ -2983,6 +3019,7 @@ BEGIN
       begin
         ResetLevel(Rank + 1);             { heli-rescue's New Game+ }
         State := GS_PLAY;
+        MusicStart(2 - Rank MOD 2);       { tune 2 on even ranks }
         WaitKeysUp;
       end
       else if Ready and Hit(SC_ESC) then EnterTitle(True);
@@ -3311,7 +3348,15 @@ VAR N, Ph : Integer;
   Bad, BadF : LongInt;
   First : Boolean;
   PhN : LongInt;
+  {$IFDEF HARDWARE}
+  TL, TLast : LongInt;
+  TPic : ARRAY[1..120] OF Integer;
+  K : Integer;
+  {$ENDIF}
 BEGIN
+  {$IFDEF HARDWARE}
+  TLast := 0;
+  {$ENDIF}
   {$IFDEF FRONTLINUX}
   NoSave := True;
   {$ENDIF}
@@ -3358,7 +3403,22 @@ BEGIN
     end;
     StateKeys;
     if State = GS_TITLE then TitleColour;
+    {$IFDEF HARDWARE}
+    { on DOS in real time, with the 35 fps cap, and the timer ticks of
+      the first pictures after the start of the game logged }
+    Advance(True);
+    if (Ph = 3) and (PhN <= 120) then
+    begin
+      { kept in memory: a disk write here would itself stall the game }
+      asm cli end;
+      TL := TimerT;
+      asm sti end;
+      TPic[PhN] := TL - TLast;
+      TLast := TL;
+    end;
+    {$ELSE}
     Advance(False);
+    {$ENDIF}
     CheckEnd;
     if StatusDirty then ShowStatus;
     {$IFDEF FRONTLINUX}
@@ -3374,6 +3434,14 @@ BEGIN
     if (Ph = 5) and (PhN = 150) then ShotPPM('G_RANK2.PPM');
     {$ENDIF}
   until (Ph = 8) or (N > 30000);
+  {$IFDEF HARDWARE}
+  WriteLn(GF, 'timer ticks per picture (20 = 35 fps), pictures 2 to 120 of the game:');
+  for K := 2 to 120 do Write(GF, TPic[K], ' ');
+  WriteLn(GF);
+  {$ENDIF}
+  WriteLn(GF, 'sound: FM chip ', HasOpl, ', tunes ', NTunes, ', music writes ', NMusW,
+          ', Sound Blaster ', HasSb, ' (', SbFrom, ' A', SbBase, ' I', SbIrq, ' D', SbDma, '), effects ', NSfx,
+          ', end interrupts ', NSbIrq);
   WriteLn(GF, 'HELICEG game check: ', N, ' pictures, phase ', Ph, ', wrong pixels ', Bad,
           ', high scores ', NHisc);
 END;
@@ -3515,6 +3583,7 @@ BEGIN
   Fresh := False;  DoLevel := False;  DoCheck := False;  DoComp := False;
   DoExitTest := False;  NFrames := 0;  NSteps := 0;  Quit := False;
   DoGame := False;  NoDamage := False;  NoSave := False;
+  Quiet := False;  DoMusic := False;
   for I := 1 to ParamCount do
   begin
     Arg := ParamStr(I);
@@ -3527,6 +3596,8 @@ BEGIN
     if UpCase(Arg[1]) = 'C' then DoComp := True;
     if UpCase(Arg[1]) = 'X' then DoExitTest := True;
     if UpCase(Arg[1]) = 'G' then DoGame := True;
+    if UpCase(Arg[1]) = 'Q' then Quiet := True;
+    if UpCase(Arg[1]) = 'M' then DoMusic := True;
   end;
   {$IFDEF HARDWARE}
   if MaxAvail < LongInt(SizeOf(TBg)) * NCH + 1024 then
@@ -3546,7 +3617,7 @@ BEGIN
   FontSeg := Reg.ES;  FontOfs := Reg.BP;
   ModeX;
 {$ELSE}
-  WindowTitle := 'HELICEG  heli-rescue on CEG Mode 15 (phase 3)';
+  WindowTitle := 'HELICEG  heli-rescue on CEG Mode 15 (phase 4)';
   GraphDriver := VESA;
   GraphMode   := CEG_M_VESA_32BPP;
   InitGraph(GraphDriver, GraphMode, '');
@@ -3580,6 +3651,12 @@ BEGIN
   New(TxtPix);
   ClearTexts;
   TestMode := DoVerify or DoBench or DoCheck or DoComp or DoLevel or DoExitTest;
+  SoundOn := not (TestMode or Quiet);                { G plays with sound on DOS }
+  HasOpl := False;  HasSb := False;  MusOn := False;  NTunes := 0;
+  {$IFDEF HARDWARE}
+  TimerInstall;                          { the sound set-up times with it }
+  {$ENDIF}
+  if SoundOn then SoundInit;
   DoAuto := TestMode;
   State := GS_PLAY;
   LoadHisc;
@@ -3589,9 +3666,6 @@ BEGIN
   if not TestMode then EnterTitle(False);
   ShowStatus;
   KbdInstall;
-  {$IFDEF HARDWARE}
-  TimerInstall;
-  {$ENDIF}
 
   {$IFDEF FRONTLINUX}
   if DoCheck then
@@ -3610,6 +3684,14 @@ BEGIN
   if DoLevel then
   begin
     LevelPPM;
+    CloseGraph;
+    Halt;
+  end;
+  {$ENDIF}
+  {$IFDEF FRONTLINUX}
+  if DoMusic then
+  begin
+    MusicCheck;
     CloseGraph;
     Halt;
   end;

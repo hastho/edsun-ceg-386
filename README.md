@@ -438,7 +438,7 @@ frame shows two solids of the new pair) and the helicopter row by row.
 
 ---
 
-### HELICEG — porting heli-rescue (phases 1 to 3)
+### HELICEG — porting heli-rescue (phases 1 to 4)
 
 `HELICEG.PAS` (GPL v2) ports the author's game
 [heli-rescue](https://github.com/hastho/heli-rescue) to the 386 with CEG.
@@ -489,6 +489,26 @@ The result screens dim the scene with a palette change only: every CEG blend
 is mixed from palette colours, so all in-between shades dim with it.  Arg `G`
 plays a scripted session through every screen; in the preview each of its
 ~1,900 pictures matches a full composition.
+
+Phase 4 adds the sound (`HELISND.INC`).  `MKOPL.PY` turns a VGM/VGZ tune for
+the YM3812 into a compact stream of register writes and waits; the 700 Hz game
+timer plays it on the Sound Blaster's own FM chip (ports 388h/389h), at most 6
+writes per tick so that one interrupt stays under 0.25 ms.  heli-rescue's
+effects (shot, bomb, explosion, hit, pickup, victory jingle) are computed at
+start from its formulas and played as 8-bit samples by DMA, one at a time by
+priority.  Without a `BLASTER` variable the card is probed at 220h/240h, and a
+DSP test interrupt finds the real IRQ line (on the author's card IRQ 5, not
+the 7 that was assumed).  Preview arg `M` logs the music writes; they match
+`MKOPL.PY --log` exactly.  The tunes and the `.OPL` files made from them are
+not part of the repository.
+
+What the sound shows about CEG for games: everything depends on doing the
+left-edge work in the short time after the vertical retrace.  Any interrupt
+there, here the music, makes it late and leaves streaks at the left edge.
+Blocking interrupts for that millisecond removes most of them; a few remain
+now and then.  A plain 256-colour game has no such window to hit: CEG's
+anti-aliasing is paid for with timing that every other part of the program
+(sound, keyboard, disk) has to respect.
 
 ## Building for DOS with Turbo Pascal 5.5 / 6.0
 
