@@ -1,0 +1,3 @@
+won at picture 1202, score 2100, aboard 8/8, guns 4, bombs 5
+shot down at picture 1766, rank 2, score 300
+HELICEG game check: 1946 pictures, phase 8, wrong pixels 0, high scores 2

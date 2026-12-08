@@ -73,3 +73,10 @@ forward, 25.2 ms return, 19.2 ms still, of which 13.2 ms composing.
 40.9 s = 34.2 fps under constant full fire, 70.1 logic steps per second.
 `vram/HELICEG_HW_p2` (`HELICEG V`): the same 23 bytes as p1d differ from the
 preview; all sprites, repairs and left edges match.
+
+`HELICEG_p3_title/play/win/scores.png`: phase 3 on the 386 — title (colour
+cycling through one palette entry), play with the HUD hearts (PC font
+character 3) at 34.9 fps, mission complete over the dimmed scene, high scores.
+`bench/HELICEG_p3_GCK.TXT` (`HELICEG G`, scripted session through every
+screen), `bench/HELICEG_p3.HI` (the author's first ten games, best 2100,
+rank 2 reached).  `vram/HELICEG_HW_p3`: the same 23 bytes as p1d/p2 differ.

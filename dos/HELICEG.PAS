@@ -1,5 +1,5 @@
 {===================================================================
-  HELICEG.PAS -- heli-rescue for the 386 with CEG (phase 2)
+  HELICEG.PAS -- heli-rescue for the 386 with CEG (phase 3)
 
   A port of heli-rescue (Python/pygame) to a 386DX-25 with the Edsun
   CEG RAM-DAC in Mode D (Mode 15), Mode X hardware scrolling.
@@ -35,13 +35,34 @@
     - preview arg C compares the incremental picture with a full
       composition every frame (2400 frames, 1 to 3 steps)
 
-  Keys:  arrows or W A S D fly   Space fire   M or B bomb
-         R return mode   T theme   F left-edge fix   P pause   Esc
+  Phase 3: the game.
+    - title, playing, victory, game over and high scores as in
+      heli-rescue.  Screen text is drawn as sprite images (8x8 font,
+      dark outline), one line per picture; behind the result screens
+      the palette is dimmed, which with CEG dims every blended pixel
+      too.  The title colour cycles through one palette entry.
+    - 3 hit points (0.5 s blinking after a hit), 5 bombs, score
+      (gun 200, civilian 100, rescue 500), return to base when all
+      civilians are on board, landing on the helipad wins.
+    - New Game+: every won game goes one rank up with more guns and
+      civilians, faster and longer-ranged enemy fire, fewer bombs and
+      more points; heli-rescue's formulas, scaled to this level.
+    - the top ten in HELICEG.HI
+    - the HUD in the two status lines; hearts are character 3 of the
+      PC font
+    - test modes (B, V, X, C, T, L) play phase 2's fixed game:
+      autopilot, no damage, unlimited bombs
+
+  Keys:  title: Space start, Tab high scores, T theme, Esc quit
+         game:  arrows or W A S D fly, Space fire, M or B bomb,
+                T theme, F left-edge fix, P pause, Esc title
   Args:  B  benchmark (HELICEG.BEN)
          V  700 frames autopilot, full fire (400 forward, 300
             return), visible window from VRAM to HELICEG.VRM
          X  the real main loop for 1400 pictures, report in
             HELICEG.FPS
+         G  a scripted session through every screen (report in
+            HELICEG.GCK; the preview also checks every picture)
          R  re-render the level      N  left-edge fix off
          preview only: T edge check, C compositor check, L level
          images
@@ -73,7 +94,8 @@ USES
   {$IFDEF FRONTLINUX}
   cthreads,
   ptccrt,
-  ptcgraph;
+  ptcgraph,
+  dos;
   {$ELSE}
   Crt,
   Dos;
@@ -81,6 +103,7 @@ USES
 
 {$I CEGMODE.INC}
 {$I CEGRASTR.INC}
+{$I CEGF8.INC}
 
 CONST
   { ramp layout, positions relative to entry 16 }
@@ -145,18 +168,28 @@ CONST
   { more literal solids for the sprites }
   L_SKIN = 237;  L_BLUE = 238;  L_DRED = 239;  L_RED = 240;
   L_ORNG = 241;  L_GRN = 242;
+  { text colours: never dimmed (see DimPal) }
+  L_TITLE = 243;  L_SHAD = 244;  L_TW = 245;  L_TY = 246;  L_TR = 247;
+  L_TG = 248;  L_TGRY = 249;
 
   { images }
   IM_HELI = 0;  IM_CIV = 4;  IM_GUN = 6;  IM_BUL = 7;  IM_EBUL = 8;
-  IM_BOMB = 9;  IM_EXP = 10;  N_IMG = 15;  IMG_SZ = 2400;
+  IM_BOMB = 9;  IM_EXP = 10;  IM_TXT = 15;  N_IMG = 28;  IMG_SZ = 2400;
+  TXT_SZ = 40000;                        { text images, on the heap }
   EXP_R : ARRAY[0..4] OF Integer = (2, 3, 5, 6, 8);
 
   { sprite slots }
   SL_BUL = 1;  N_BUL = 10;  SL_EB = 11;  N_EB = 6;  SL_BOMB = 17;
-  N_BOMB = 2;  SL_EXP = 19;  N_EXP = 4;  SL_CIV = 23;  MAX_SPR = 31;
-  N_GUNS = 5;  N_CIVS = 8;               { heli-rescue rank 1 }
-  MAX_OBJ = 24;  SAV_SZ = 2400;  MAX_DIRTY = 8;  MAX_RECT = 24;
+  N_BOMB = 2;  SL_EXP = 19;  N_EXP = 4;  SL_CIV = 23;  SL_TXT = 39;
+  N_TXT = 13;  MAX_SPR = 52;
+  MAX_GUNS = 15;  MAX_CIVS = 16;         { heli-rescue's limits for high ranks }
+  MAX_OBJ = 32;  SAV_SZ = 3400;  MAX_DIRTY = 16;  MAX_RECT = 24;
   POOL_SZ = 16000;
+
+  { game states }
+  GS_TITLE = 0;  GS_PLAY = 1;  GS_WIN = 2;  GS_OVER = 3;  GS_SCORES = 4;
+  HELI_HP = 3;  N_HISC = 10;
+  HISC_FILE = 'HELICEG.HI';
 
   { helicopter, 24 x 12, facing right }
   HW_ = 24;  HH_ = 12;
@@ -180,6 +213,12 @@ CONST
 TYPE
   TBg  = ARRAY[0..ROWS - 1] OF TCegRow;
   TSeg = ARRAY[0..383] OF Byte;
+  TTxtPix = ARRAY[0..TXT_SZ - 1] OF Byte;
+  THisc = RECORD
+    Score : LongInt;
+    Rank, Civ, Guns : Integer;
+    Date : STRING[8];                    { dd.mm.yy }
+  END;
   PByte = ^Byte;
 
 VAR
@@ -191,6 +230,7 @@ VAR
   S, OldS, LoL, LoR : Integer;    { scroll, last fix, loaded columns }
   AutoSpeed, Theme, Steps : Integer;
   NFrames, NSteps : LongInt;
+  Ready, Quit, DoGame : Boolean;
   FixOn, Paused, DoBench, DoVerify, Fresh, DoAuto, DoLevel, DoCheck, DoComp, DoExitTest : Boolean;
   Arg     : STRING;
   I       : Integer;
@@ -224,9 +264,24 @@ VAR
   NRect   : Integer;
   Pool    : ARRAY[0..POOL_SZ - 1] OF Byte;
   { game }
-  GunX, GunY, GunHP, GunCD, GunObj : ARRAY[0..N_GUNS - 1] OF Integer;
-  CivX, CivY, CivSt, CivObj : ARRAY[0..N_CIVS - 1] OF Integer;
+  GunX, GunY, GunHP, GunCD, GunObj : ARRAY[0..MAX_GUNS - 1] OF Integer;
+  CivX, CivY, CivSt, CivObj : ARRAY[0..MAX_CIVS - 1] OF Integer;
+  NGuns, NCivs : Integer;
   ShootCD, BombCD, Aboard, FirePower : Integer;
+  { phase 3: game state, difficulty (heli-rescue's NG+ ranks) }
+  State, Rank, HP, Invul, Bombs, MaxBombs, GunsKilled : Integer;
+  GunInt, GunRange, AggroR, DeadT, MsgT : Integer;
+  EbSpeed : TFloat;
+  EnterT  : LongInt;
+  Score   : LongInt;
+  Dead, TestMode, StatusDirty, NoDamage, NoSave : Boolean;
+  Msg     : STRING[26];
+  { text images (title, results, high scores) }
+  TxtPix  : ^TTxtPix;
+  TxtTop, TxBlink : Integer;
+  TxWant  : ARRAY[0..N_TXT - 1] OF Boolean;
+  Hisc    : ARRAY[0..N_HISC - 1] OF THisc;
+  NHisc   : Integer;
   StressFire : Boolean;            { bench / autopilot: always 5 }
   WantShoot, WantBomb : Boolean;
   RndS    : LongInt;
@@ -323,6 +378,26 @@ BEGIN
   CegSetPal8(L_RED,  220,  40,  40);
   CegSetPal8(L_ORNG, 240, 140,  20);
   CegSetPal8(L_GRN,   60, 180,  60);
+  { text }
+  CegSetPal8(L_SHAD,  20,  20,  30);
+  CegSetPal8(L_TW,   255, 255, 255);
+  CegSetPal8(L_TY,   255, 220,  40);
+  CegSetPal8(L_TR,   240,  60,  50);
+  CegSetPal8(L_TG,    80, 230,  80);
+  CegSetPal8(L_TGRY, 200, 200, 200);
+END;
+
+PROCEDURE DimPal(Pct : Integer);
+{ heli-rescue darkens the picture behind its result screens.  With CEG
+  this is only a palette change: every blend is made from palette
+  colours, so dimming the level and sprite colours dims every mixed
+  pixel too.  The text colours stay bright.  LoadTheme undoes it. }
+VAR I : Integer;
+BEGIN
+  for I := CEG_FIRST_RAMP to CEG_FIRST_RAMP + CEG_RAMP_LAST do
+    CegSetPal8(I, CegR8[I] * Pct DIV 100, CegG8[I] * Pct DIV 100, CegB8[I] * Pct DIV 100);
+  for I := 225 to L_GRN do
+    CegSetPal8(I, CegR8[I] * Pct DIV 100, CegG8[I] * Pct DIV 100, CegB8[I] * Pct DIV 100);
 END;
 
 { ===============================================================
@@ -1130,6 +1205,18 @@ BEGIN
   B := ImO[Im] + Row * ImW[Im];
   if K0 + C0 < MinK then MinK := K0 + C0;
   if K0 + C1 - 1 > MaxK then MaxK := K0 + C1 - 1;
+  if Im >= IM_TXT then
+  begin
+    { text images live on the heap: plain Pascal }
+    while C0 < C1 do
+    begin
+      if TxtPix^[B + C0] <> 0 then WRow[K0 + C0] := TxtPix^[B + C0]
+      else if CvRow[K0 + C0] = 0 then WRow[K0 + C0] := 0;
+      CvRow[K0 + C0] := 1;
+      Inc(C0);
+    end;
+    Exit;
+  end;
   {$IFDEF HARDWARE}
   asm
         mov     si, B
@@ -1726,7 +1813,7 @@ END;
 CONST
   SC_ESC = $01;  SC_W = $11;  SC_A = $1E;  SC_S = $1F;  SC_D = $20;
   SC_F = $21;  SC_R = $13;  SC_T = $14;  SC_SPACE = $39;
-  SC_M = $32;  SC_B = $30;  SC_P = $19;
+  SC_M = $32;  SC_B = $30;  SC_P = $19;  SC_TAB = $0F;
   PIT_DIV = 1704;                    { 1193182 / 1704 = 700.2 Hz }
   SC_UP = $48;  SC_LEFT = $4B;  SC_RIGHT = $4D;  SC_DOWN = $50;
 
@@ -1938,13 +2025,57 @@ BEGIN
   {$ENDIF}
 END;
 
-PROCEDURE ShowStatus;
-VAR T, M : STRING;
+FUNCTION Num(V : LongInt; W : Integer) : STRING;
+{ V with leading zeros to W digits }
+VAR T : STRING;
 BEGIN
-  if AutoSpeed < 0 then M := 'RETURN' else M := '      ';
-  if Grounded then T := 'landed' else T := '      ';
-  Status('HELI p2b ' + FpsStr + 'fps ' + THEME_NAME[Theme] + ' ' + T + ' ' + M,   { 40 columns }
-         'Space fire M bomb R ret T thm P pause');
+  Str(V, T);
+  while Length(T) < W do T := '0' + T;
+  Num := T;
+END;
+
+FUNCTION Pad(T : STRING; W : Integer) : STRING;
+BEGIN
+  while Length(T) < W do T := T + ' ';
+  Pad := T;
+END;
+
+PROCEDURE ShowStatus;
+{ the two 40-column lines under the playfield; heli-rescue's HUD }
+VAR L1, L2, T : STRING;
+  I : Integer;
+BEGIN
+  StatusDirty := False;
+  if State = GS_TITLE then
+  begin
+    if NHisc > 0 then T := Num(Hisc[0].Score, 6) else T := '000000';
+    L1 := 'HELI RESCUE  CEG edition      HI ' + T;
+    L2 := 'Space start  Tab scores  T theme  Esc';
+  end
+  else if State = GS_PLAY then
+  begin
+    { hearts (character 3 of the PC font) }
+    L1 := '';
+    for I := 1 to HELI_HP do
+      if I <= HP then L1 := L1 + #3 else L1 := L1 + ' ';
+    Str(Bombs, T);  L1 := L1 + '  B' + T;
+    Str(Aboard, T);  L1 := L1 + '  C' + T;
+    Str(NCivs, T);  L1 := L1 + '/' + T;
+    Str(FirePower, T);  L1 := L1 + '  F' + T;
+    L1 := Pad(L1, 24) + Num(Score, 6);
+    if Rank > 1 then
+    begin
+      Str(Rank, T);  L1 := L1 + '  R' + T;
+    end;
+    L2 := Pad(Msg, 31) + FpsStr + 'fps';
+  end
+  else
+  begin
+    Str(Rank, T);
+    L1 := 'SCORE ' + Num(Score, 6) + '  RANK ' + T;
+    L2 := Pad('', 31) + FpsStr + 'fps';
+  end;
+  Status(L1, L2);
 END;
 
 { ===============================================================
@@ -1999,7 +2130,7 @@ BEGIN
     DoAuto := False;
     IdleT := 0;
   end
-  else if not DoAuto then
+  else if not DoAuto and TestMode then
   begin
     Inc(IdleT);
     if IdleT > 350 then DoAuto := True;
@@ -2090,27 +2221,39 @@ PROCEDURE PlaceObjects;
 VAR I, X, T : Integer;
 BEGIN
   NObj := 0;  SavTop := 0;
-  for I := 0 to N_GUNS - 1 do
+  I := 0;
+  while I < NGuns do
   begin
     T := 0;
     repeat
       X := 240 + Rnd(1240);  Inc(T);
     until FreeSpot(X, ImW[IM_GUN]) or (T > 200);
+    if T > 200 then NGuns := I;          { no room left: fewer guns }
+  if I < NGuns then
+  begin
     GunX[I] := X;
     GunY[I] := GroundAt(X + 6) - ImH[IM_GUN] + 1;
     GunHP[I] := 3;  GunCD[I] := Rnd(50);
     GunObj[I] := PatchObj(IM_GUN, GunX[I], GunY[I]);
+    Inc(I);
   end;
-  for I := 0 to N_CIVS - 1 do
+  end;
+  I := 0;
+  while I < NCivs do
   begin
     T := 0;
     repeat
       X := 240 + Rnd(1240);  Inc(T);
     until FreeSpot(X, ImW[IM_CIV]) or (T > 200);
+    if T > 200 then NCivs := I;
+  if I < NCivs then
+  begin
     CivX[I] := X;
     CivY[I] := GroundAt(X + 3) - ImH[IM_CIV] + 1;
     CivSt[I] := 0;
     CivObj[I] := PatchObj(IM_CIV, CivX[I], CivY[I]);
+    Inc(I);
+  end;
   end;
 END;
 
@@ -2133,11 +2276,37 @@ BEGIN
   SpX[I] := CX - EXP_R[0];  SpY[I] := CY - EXP_R[0];
 END;
 
+PROCEDURE AddScore(Base : Integer);
+{ heli-rescue: points x (1 + 0.5 x (rank - 1)) }
+BEGIN
+  Score := Score + LongInt(Base) * (Rank + 1) DIV 2;
+  StatusDirty := True;
+END;
+
 PROCEDURE KillGun(G : Integer);
 BEGIN
   GunHP[G] := 0;
   UnpatchObj(GunObj[G]);
   Explode(GunX[G] + 6, GunY[G] + 5);
+  Inc(GunsKilled);
+  AddScore(200);
+END;
+
+PROCEDURE Damage;
+{ one hit point, then 0.5 s without damage (the sprite blinks) }
+BEGIN
+  if TestMode or NoDamage or Dead or (Invul > 0) then Exit;
+  Dec(HP);
+  Invul := 35;
+  Explode(HXw, HY + HH_ DIV 2);
+  StatusDirty := True;
+  if HP <= 0 then
+  begin
+    Dead := True;  DeadT := 0;
+    AutoSpeed := 0;
+    Explode(HXw - 6, HY + 2);
+    Explode(HXw + 6, HY + 8);
+  end;
 END;
 
 PROCEDURE Shoot;
@@ -2170,6 +2339,12 @@ VAR I : Integer;
 BEGIN
   I := FreeSlot(SL_BOMB, N_BOMB);
   if I < 0 then Exit;
+  if not TestMode then
+  begin
+    if Bombs <= 0 then Exit;
+    Dec(Bombs);
+    StatusDirty := True;
+  end;
   BuX[I] := (HXw - 2) * 16;  BuY[I] := (HY + HH_) * 16;
   BuVX[I] := 0;  BuVY[I] := 28;          { 1.75 px per frame }
   SpI[I] := IM_BOMB;
@@ -2186,8 +2361,8 @@ BEGIN
   DY := (HY + HH_ DIV 2) - GunY[G];
   D := Sqrt(DX * DX + DY * DY);
   if D < 1.0 then D := 1.0;
-  BuVX[I] := Round(DX / D * 1.4 * 16.0);
-  BuVY[I] := Round(DY / D * 1.4 * 16.0);
+  BuVX[I] := Round(DX / D * EbSpeed);
+  BuVY[I] := Round(DY / D * EbSpeed);
   BuX[I] := (GunX[G] + 5) * 16;  BuY[I] := (GunY[G] - 2) * 16;
   SpI[I] := IM_EBUL;
   SpX[I] := GunX[G] + 5;  SpY[I] := GunY[G] - 2;
@@ -2230,7 +2405,7 @@ BEGIN
       X := BuX[I] DIV 16;  Y := BuY[I] DIV 16;
       SpX[I] := X;  SpY[I] := Y;
       Hit := False;
-      for G := 0 to N_GUNS - 1 do
+      for G := 0 to NGuns - 1 do
         if (GunHP[G] > 0) and (X + 2 > GunX[G] + 2) and (X < GunX[G] + 10) and
            (Y + 4 > GunY[G]) and (Y < GunY[G] + 10) then
         begin
@@ -2252,21 +2427,22 @@ BEGIN
       begin
         SpI[I] := -1;
         Explode(X + 2, GroundAt(X + 2) - 4);
-        for G := 0 to N_GUNS - 1 do
+        for G := 0 to NGuns - 1 do
           if (GunHP[G] > 0) and (Abs(GunX[G] + 6 - (X + 2)) < 20) then KillGun(G);
       end
       else if Y > ROWS then SpI[I] := -1;
     end;
 
   { guns fire at the helicopter when it is airborne and in range }
-  for G := 0 to N_GUNS - 1 do
+  for G := 0 to NGuns - 1 do
     if GunHP[G] > 0 then
     begin
       if GunCD[G] > 0 then Dec(GunCD[G]);
-      if (GunX[G] >= S - 20) and (Abs(GunX[G] + 6 - HXw) <= 120) and
+      if (State = GS_PLAY) and not Dead and
+         (GunX[G] >= S - 20) and (Abs(GunX[G] + 6 - HXw) <= GunRange) and
          not Grounded and (GunCD[G] = 0) then
       begin
-        GunCD[G] := 52;
+        GunCD[G] := GunInt;
         GunFire(G);
       end;
     end;
@@ -2278,8 +2454,13 @@ BEGIN
       Inc(BuX[I], BuVX[I]);  Inc(BuY[I], BuVY[I]);
       X := BuX[I] DIV 16;  Y := BuY[I] DIV 16;
       SpX[I] := X;  SpY[I] := Y;
-      if Gone(X, Y, 3, 3) or ((Abs(X + 1 - HXw) < 11) and (Y + 1 >= HY) and
-         (Y + 1 < HY + HH_)) then SpI[I] := -1;
+      if Gone(X, Y, 3, 3) then SpI[I] := -1
+      else if not Dead and (State = GS_PLAY) and (Abs(X + 1 - HXw) < 11) and
+         (Y + 1 >= HY) and (Y + 1 < HY + HH_) then
+      begin
+        SpI[I] := -1;
+        Damage;
+      end;
     end;
 
   { explosions: 5 frames of 4 ticks }
@@ -2298,10 +2479,11 @@ BEGIN
     end;
 
   { civilians run to the landed helicopter and board it }
-  for I := 0 to N_CIVS - 1 do
+  for I := 0 to NCivs - 1 do
+  if State = GS_PLAY then
   begin
     G := SL_CIV + I;
-    if (CivSt[I] = 0) and Grounded and (Abs(CivX[I] + 3 - HXw) < 48) then
+    if (CivSt[I] = 0) and Grounded and not Dead and (Abs(CivX[I] + 3 - HXw) < AggroR) then
     begin
       UnpatchObj(CivObj[I]);
       CivSt[I] := 1;
@@ -2315,6 +2497,13 @@ BEGIN
         if Abs(D) < 3 then
         begin
           CivSt[I] := 2;  SpI[G] := -1;  Inc(Aboard);
+          AddScore(100);
+          if (Aboard = NCivs) and not TestMode then
+          begin
+            { all on board: heli-rescue scrolls back to the base }
+            AutoSpeed := SCROLL_RETURN;
+            Msg := 'RETURN TO BASE!';  MsgT := -1;
+          end;
         end
         else
         begin
@@ -2329,9 +2518,21 @@ BEGIN
     end;
   end;
 
-  { the helicopter }
-  SpI[0] := IM_HELI + Face * 2 + Rotor;
+  { the helicopter: gone when shot down, blinking after a hit }
+  if Invul > 0 then Dec(Invul);
+  if Dead then SpI[0] := -1
+  else if (Invul > 0) and (((Invul SHR 2) AND 1) = 1) then SpI[0] := -1
+  else SpI[0] := IM_HELI + Face * 2 + Rotor;
   SpX[0] := HXw - HW_ DIV 2;  SpY[0] := HY;
+  if Dead then Inc(DeadT);
+  if MsgT > 0 then
+  begin
+    Dec(MsgT);
+    if MsgT = 0 then
+    begin
+      Msg := '';  StatusDirty := True;
+    end;
+  end;
 END;
 
 PROCEDURE ForceTouched(A, B : Integer);
@@ -2343,6 +2544,82 @@ BEGIN
   for I := 0 to MAX_SPR - 1 do
     if (SpI[I] >= 0) and (SpX[I] <= B) and (SpX[I] + ImW[SpI[I]] + 1 >= A) then
       Force[I] := True;
+END;
+
+{ ===============================================================
+  Text images: screen text drawn through the sprite compositor
+  =============================================================== }
+FUNCTION GlyphRow(C : Char; R : Integer) : Byte;
+BEGIN
+  if (Ord(C) < 32) or (Ord(C) > 126) then GlyphRow := 0
+  else GlyphRow := F8[(Ord(C) - 32) * 8 + R];
+END;
+
+PROCEDURE SetText(Slot, Y : Integer; T : STRING; Col : Byte; Sc : Integer);
+{ text line Slot, centred, at playfield row Y, letters Sc times the
+  8x8 font, with a dark outline.  It appears with RevealText, one line
+  per picture, so that one picture never has to compose much. }
+VAR W, H, X, R, B, Im, P, DX, DY : Integer;
+  Bits : Byte;
+BEGIN
+  Im := IM_TXT + Slot;
+  W := Length(T) * 8 * Sc + 2;  H := 8 * Sc + 2;
+  if TxtTop + W * H > TXT_SZ then Exit;
+  ImW[Im] := W;  ImH[Im] := H;  ImO[Im] := TxtTop;
+  FillChar(TxtPix^[TxtTop], W * H, 0);
+  { the letters }
+  for R := 0 to 8 * Sc - 1 do
+    for X := 0 to Length(T) * 8 - 1 do
+    begin
+      Bits := GlyphRow(T[X DIV 8 + 1], R DIV Sc);
+      if (Bits AND ($80 SHR (X MOD 8))) <> 0 then
+        for B := 0 to Sc - 1 do
+          TxtPix^[TxtTop + (R + 1) * W + X * Sc + B + 1] := Col;
+    end;
+  { the outline: every clear pixel next to a letter pixel }
+  for R := 0 to H - 1 do
+    for X := 0 to W - 1 do
+      if TxtPix^[TxtTop + R * W + X] = Col then
+        for DY := -1 to 1 do
+          for DX := -1 to 1 do
+          begin
+            P := TxtTop + (R + DY) * W + X + DX;
+            if (R + DY >= 0) and (R + DY < H) and (X + DX >= 0) and (X + DX < W) then
+              if TxtPix^[P] = 0 then TxtPix^[P] := L_SHAD;
+          end;
+  Inc(TxtTop, W * H);
+  SpX[SL_TXT + Slot] := S + (CEG_SCR_W - W) DIV 2;
+  SpY[SL_TXT + Slot] := Y;
+  TxWant[Slot] := True;
+END;
+
+PROCEDURE RevealText;
+{ one waiting text line per picture; the blinking line toggles every
+  half second }
+VAR I : Integer;
+  Done : Boolean;
+BEGIN
+  Done := False;
+  for I := 0 to N_TXT - 1 do
+    if TxWant[I] and not Done then
+    begin
+      SpI[SL_TXT + I] := IM_TXT + I;
+      TxWant[I] := False;
+      Done := True;
+    end;
+  if (TxBlink >= 0) and not TxWant[TxBlink] then
+    if (Tick MOD 70) < 35 then SpI[SL_TXT + TxBlink] := IM_TXT + TxBlink
+    else SpI[SL_TXT + TxBlink] := -1;
+END;
+
+PROCEDURE ClearTexts;
+VAR I : Integer;
+BEGIN
+  for I := 0 to N_TXT - 1 do
+  begin
+    SpI[SL_TXT + I] := -1;  TxWant[I] := False;
+  end;
+  TxtTop := 0;  TxBlink := -1;
 END;
 
 {$IFDEF FRONTLINUX}
@@ -2368,10 +2645,20 @@ VAR Moved, Early : Boolean;
 BEGIN
   for K := 1 to Steps do
   begin
-    MoveHeli;
-    Camera;
+    if (State <> GS_PLAY) or Dead then
+    begin
+      { screens and the shot-down helicopter: the camera stands }
+      Inc(Tick);
+      Rotor := (Tick SHR 1) AND 1;
+    end
+    else
+    begin
+      MoveHeli;
+      Camera;
+    end;
     UpdateObjects;
   end;
+  RevealText;
   Moved := S <> OldS;
   A0 := LoR;
   StreamView;
@@ -2437,6 +2724,318 @@ BEGIN
   EndFrame;
   OldS := S;
   OldNeed := NeedFix;
+END;
+
+{ ===============================================================
+  Game states (heli-rescue: title, playing, victory, game over,
+  high scores) and the high-score file
+  =============================================================== }
+FUNCTION RJ(V : LongInt; W : Integer) : STRING;
+VAR T : STRING;
+BEGIN
+  Str(V, T);
+  while Length(T) < W do T := ' ' + T;
+  RJ := T;
+END;
+
+PROCEDURE LoadHisc;
+VAR F : FILE OF THisc;
+BEGIN
+  NHisc := 0;
+  Assign(F, HISC_FILE);
+  {$I-} Reset(F); {$I+}
+  if IOResult <> 0 then Exit;
+  while not Eof(F) and (NHisc < N_HISC) do
+  begin
+    Read(F, Hisc[NHisc]);
+    Inc(NHisc);
+  end;
+  Close(F);
+END;
+
+PROCEDURE AddHisc;
+{ heli-rescue records every finished game that makes the top ten }
+VAR F : FILE OF THisc;
+  I, P : Integer;
+  E : THisc;
+  Y, M, D, W : Word;
+  T : STRING;
+BEGIN
+  if TestMode then Exit;
+  P := NHisc;
+  while (P > 0) and (Score > Hisc[P - 1].Score) do Dec(P);
+  if P >= N_HISC then Exit;
+  E.Score := Score;  E.Rank := Rank;  E.Civ := Aboard;  E.Guns := GunsKilled;
+  GetDate(Y, M, D, W);
+  E.Date := Num(D, 2) + '.' + Num(M, 2) + '.' + Num(Y MOD 100, 2);
+  if NHisc < N_HISC then Inc(NHisc);
+  for I := NHisc - 1 downto P + 1 do Hisc[I] := Hisc[I - 1];
+  Hisc[P] := E;
+  if NoSave then Exit;
+  Assign(F, HISC_FILE);
+  {$I-} Rewrite(F); {$I+}
+  if IOResult <> 0 then Exit;
+  for I := 0 to NHisc - 1 do Write(F, Hisc[I]);
+  Close(F);
+END;
+
+PROCEDURE Refresh;
+{ a new screen: the whole window again from the level bytes (one long
+  picture, about 0.14 s on the 386), then every sprite redrawn }
+VAR I : Integer;
+BEGIN
+  ClearTexts;
+  FullLoad;
+  {$IFDEF HARDWARE}
+  SetStart;
+  SetPan;
+  {$ENDIF}
+  for I := 0 to MAX_SPR - 1 do
+  begin
+    OI[I] := -1;  Force[I] := False;
+  end;
+  NDirty := 0;
+  LandChanged := False;
+  StatusDirty := True;
+END;
+
+PROCEDURE ResetLevel(NewRank : Integer);
+{ heli-rescue's new_game: guns and civilians at new places, more of
+  them and more dangerous at higher ranks, a random theme }
+VAR I, Ho, Mi, Se, Hu : Word;
+BEGIN
+  for I := NObj downto 1 do UnpatchObj(I - 1);
+  NDirty := 0;
+  for I := 0 to MAX_SPR - 1 do SpI[I] := -1;
+  Rank := NewRank;
+  NGuns := 5 + 2 * (Rank - 1);
+  if NGuns > MAX_GUNS then NGuns := MAX_GUNS;
+  NCivs := 8 + 2 * (Rank - 1);
+  if NCivs > MAX_CIVS then NCivs := MAX_CIVS;
+  GunInt := 52 - 6 * (Rank - 1);                  { 45 frames at 60 Hz }
+  if GunInt < 17 then GunInt := 17;
+  GunRange := 120 - 8 * (Rank - 1);               { 300 px x 0.4 }
+  if GunRange < 60 then GunRange := 60;
+  AggroR := 48 - 4 * (Rank - 1);                  { 120 px x 0.4 }
+  if AggroR < 24 then AggroR := 24;
+  EbSpeed := 1.4 * 16.0;                          { x16 fixed point }
+  if Rank > 1 then
+    if Rank + 3 < 10 then EbSpeed := EbSpeed * (Rank + 3) / 4.0
+    else EbSpeed := EbSpeed * 10.0 / 4.0;
+  MaxBombs := 5 - (Rank - 1);
+  if MaxBombs < 1 then MaxBombs := 1;
+  if TestMode then
+    RndS := 12345
+  else
+  begin
+    GetTime(Ho, Mi, Se, Hu);
+    RndS := LongInt(Mi) * 6000 + Se * 100 + Hu;
+    Theme := Rnd(N_THEMES);
+  end;
+  LoadTheme;
+  PlaceObjects;
+  HP := HELI_HP;  Invul := 0;  Dead := False;  DeadT := 0;
+  Bombs := MaxBombs;  Aboard := 0;  Score := 0;  GunsKilled := 0;
+  ShootCD := 0;  BombCD := 0;  FirePower := 1;
+  WantShoot := False;  WantBomb := False;
+  S := 0;
+  AutoSpeed := SCROLL_NORMAL;
+  Face := 0;
+  if TestMode then
+  begin
+    HXw := 140;  HY := 50;  Grounded := False;
+    Msg := '';  MsgT := 0;
+  end
+  else
+  begin
+    HXw := HELIPAD_X;  HY := GroundUnder(HXw) - HH_;  Grounded := True;
+    Msg := 'Return here with all civilians';  MsgT := 280;
+  end;
+  Refresh;
+END;
+
+PROCEDURE WaitKeysUp;
+{ a press made before the screen changed must not count on it }
+BEGIN
+  FillChar(Pressed, SizeOf(Pressed), False);
+  EnterT := Tick;
+END;
+
+PROCEDURE TitleTexts;
+BEGIN
+  SetText(0, 6, 'HELI RESCUE', L_TITLE, 2);
+  SetText(1, 28, '~ CEG edition for the 386 ~', L_TW, 1);
+  SetText(2, 46, 'W A S D  move helicopter', L_TGRY, 1);
+  SetText(3, 57, 'SPACE    shoot bullets   ', L_TGRY, 1);
+  SetText(4, 68, 'M        drop bomb       ', L_TGRY, 1);
+  SetText(5, 79, 'TAB      high scores     ', L_TGRY, 1);
+  SetText(6, 96, 'SPACE TO START', L_TY, 1);
+  TxBlink := 6;
+END;
+
+PROCEDURE EnterTitle(NewLevel : Boolean);
+BEGIN
+  State := GS_TITLE;
+  if NewLevel then ResetLevel(1)
+  else
+  begin
+    LoadTheme;
+    Refresh;
+  end;
+  TitleTexts;
+  WaitKeysUp;
+END;
+
+PROCEDURE ResultTexts(Won : Boolean);
+VAR T, U : STRING;
+BEGIN
+  DimPal(40);
+  if Won then
+  begin
+    SetText(0, 16, 'MISSION COMPLETE', L_TG, 2);
+    SetText(1, 40, 'All civilians rescued!', L_TW, 1);
+  end
+  else
+  begin
+    SetText(0, 16, 'GAME OVER', L_TR, 2);
+    SetText(1, 40, 'The helicopter was shot down', L_TW, 1);
+  end;
+  SetText(2, 57, 'Score: ' + RJ(Score, 6) + '        ', L_TGRY, 1);
+  Str(Aboard, T);  Str(NCivs, U);
+  SetText(3, 68, 'Civilians: ' + Pad(T + '/' + U, 5) + '     ', L_TGRY, 1);
+  Str(GunsKilled, T);
+  SetText(4, 79, 'Guns destroyed: ' + Pad(T, 5), L_TGRY, 1);
+  if Won then
+  begin
+    Str(Rank + 1, T);
+    SetText(5, 96, 'SPACE - continue (rank ' + T + ')', L_TY, 1);
+    SetText(6, 107, 'ESC - return to title', L_TGRY, 1);
+    TxBlink := 5;
+  end
+  else
+  begin
+    SetText(5, 96, 'Press SPACE to continue', L_TY, 1);
+    TxBlink := 5;
+  end;
+END;
+
+PROCEDURE EnterResult(Won : Boolean);
+BEGIN
+  if Won then
+  begin
+    AddScore(500);
+    State := GS_WIN;
+  end
+  else State := GS_OVER;
+  AddHisc;
+  ResultTexts(Won);
+  StatusDirty := True;
+  WaitKeysUp;
+END;
+
+FUNCTION RowCol(I : Integer) : Byte;
+BEGIN
+  if I = 0 then RowCol := L_TY else RowCol := L_TGRY;   { the best one in yellow }
+END;
+
+PROCEDURE EnterScores;
+VAR I : Integer;
+BEGIN
+  State := GS_SCORES;
+  Refresh;
+  DimPal(35);
+  SetText(0, 2, 'HIGH SCORES', L_TY, 2);
+  if NHisc = 0 then
+    SetText(1, 70, 'No scores yet!', L_TW, 1)
+  else
+  begin
+    SetText(1, 25, ' #   Score  Civ  Guns  Rank  Date    ', L_TW, 1);
+    for I := 0 to NHisc - 1 do
+      SetText(2 + I, 37 + I * 12,
+        RJ(I + 1, 2) + '  ' + RJ(Hisc[I].Score, 6) + '  ' + RJ(Hisc[I].Civ, 3) + '  ' +
+        RJ(Hisc[I].Guns, 4) + '  ' + RJ(Hisc[I].Rank, 4) + '  ' + Hisc[I].Date,
+        RowCol(I), 1);
+  end;
+  SetText(12, 162, 'Press SPACE to return', L_TY, 1);
+  TxBlink := 12;
+  WaitKeysUp;
+END;
+
+PROCEDURE StateKeys;
+BEGIN
+  { keys of every state; Space and Esc only count after a short
+    pause on a new screen }
+  Ready := Tick - EnterT > 35;
+  case State of
+    GS_TITLE:
+      if Ready and Hit(SC_SPACE) then
+      begin
+        State := GS_PLAY;
+        Refresh;
+        WaitKeysUp;
+      end
+      else if Hit(SC_TAB) then EnterScores
+      else if Hit(SC_ESC) then Quit := True;
+    GS_PLAY:
+      if Hit(SC_ESC) then EnterTitle(True);
+    GS_WIN:
+      if Ready and Hit(SC_SPACE) then
+      begin
+        ResetLevel(Rank + 1);             { heli-rescue's New Game+ }
+        State := GS_PLAY;
+        WaitKeysUp;
+      end
+      else if Ready and Hit(SC_ESC) then EnterTitle(True);
+    GS_OVER:
+      if Ready and (Hit(SC_SPACE) or Hit(SC_ESC)) then EnterTitle(True);
+    GS_SCORES:
+      if Ready and (Hit(SC_SPACE) or Hit(SC_ESC)) then EnterTitle(False);
+  end;
+  if State = GS_PLAY then
+  begin
+    if Hit(SC_F) then
+    begin
+      FixOn := not FixOn;
+      {$IFDEF HARDWARE}
+      if not FixOn then
+      begin
+        PutColumn(S);
+        PutColumn(S + 1);
+      end;
+      {$ENDIF}
+      ComputeFix;
+      {$IFDEF HARDWARE}
+      PutFix;
+      {$ENDIF}
+    end;
+    if Hit(SC_P) then Paused := not Paused;
+  end;
+  if ((State = GS_PLAY) or (State = GS_TITLE)) and Hit(SC_T) then
+  begin
+    Theme := (Theme + 1) MOD N_THEMES;
+    LoadTheme;
+  end;
+END;
+
+PROCEDURE CheckEnd;
+BEGIN
+  { end of a game }
+  if (State = GS_PLAY) and not TestMode then
+  begin
+    if Dead and (DeadT > 70) then EnterResult(False)
+    else if not Dead and (Aboard = NCivs) and (AutoSpeed < 0) and Grounded and
+            (Abs(HXw - HELIPAD_X) < 24) then EnterResult(True);
+  end;
+END;
+
+PROCEDURE TitleColour;
+{ heli-rescue cycles the title colour through the hues: one palette
+  entry, so nothing is redrawn }
+VAR T : TFloat;
+BEGIN
+  T := Tick * 0.0214;
+  CegSetPal8(L_TITLE, Round(128 + 127 * Sin(T)), Round(128 + 127 * Sin(T + 2.094)),
+             Round(128 + 127 * Sin(T + 4.188)));
 END;
 
 {$IFDEF FRONTLINUX}
@@ -2537,6 +3136,50 @@ END;
 {$ENDIF}
 
 {$IFDEF FRONTLINUX}
+FUNCTION CompareFull(N : Integer; VAR First : Boolean) : LongInt;
+{ the incrementally built VRAM model against a composition of the
+  whole visible window from scratch: the number of wrong pixels }
+VAR Y, X, I, R0, L, SY : Integer;
+  Bad : LongInt;
+BEGIN
+  Bad := 0;
+  R0 := S - S MOD BLK;
+  L := S + 340;
+  if L > LW then L := LW;
+  L := L - R0;
+  for Y := 0 to ROWS - 1 do
+  begin
+    GetSeg(Y, R0, L, RowB);
+    Move(RowB, WRow, L);
+    for I := 0 to MAX_SPR - 1 do
+      if SpI[I] >= 0 then
+      begin
+        SY := Y - SpY[I];
+        if (SY >= 0) and (SY < ImH[SpI[I]]) then
+          DrawRow(SpI[I], SpX[I], SpY[I], SY, R0, L);
+      end;
+    LookBack(0);
+    RepairRow(L);
+    FillChar(CvRow, SizeOf(CvRow), 0);
+    if NeedFix[Y] then
+    begin
+      WRow[S - R0] := FixA[Y];  WRow[S + 1 - R0] := FixB[Y];
+    end;
+    for X := 0 to CEG_SCR_W - 2 do
+      if WRow[S - R0 + X] <> VramM[Y, (S + X) AND 511] then
+      begin
+        Inc(Bad);
+        if First then
+        begin
+          WriteLn('first mismatch: frame ', N, ' state ', State, ' S=', S, ' y=', Y, ' x=', X,
+                  ' want ', WRow[S - R0 + X], ' have ', VramM[Y, (S + X) AND 511]);
+          First := False;
+        end;
+      end;
+  end;
+  CompareFull := Bad;
+END;
+
 PROCEDURE CompCheck;
 { preview arg C: 2400 frames (forward, landing, forward, return);
   every frame the incrementally built VRAM model is compared with a
@@ -2551,7 +3194,7 @@ BEGIN
   for N := 1 to 2400 do
   begin
     if (N = 601) or (N = 751) then
-      for I := N_CIVS - 1 downto 0 do                { land next to a civilian }
+      for I := NCivs - 1 downto 0 do                 { land next to a civilian }
         if (CivSt[I] = 0) and (CivX[I] > S + 20) and (CivX[I] < LW - 60) then
           HXw := CivX[I] + 30;
     if (N > 600) and (N <= 900) then
@@ -2570,40 +3213,7 @@ BEGIN
       386 falls behind the retrace }
     if N > 1200 then Steps := 1 + (N DIV 7) MOD 3 else Steps := 1;
     Advance(False);
-    R0 := S - S MOD BLK;
-    L := S + 340;
-    if L > LW then L := LW;
-    L := L - R0;
-    for Y := 0 to ROWS - 1 do
-    begin
-      GetSeg(Y, R0, L, RowB);
-      Move(RowB, WRow, L);
-      for I := 0 to MAX_SPR - 1 do
-        if SpI[I] >= 0 then
-        begin
-          SY := Y - SpY[I];
-          if (SY >= 0) and (SY < ImH[SpI[I]]) then
-            DrawRow(SpI[I], SpX[I], SpY[I], SY, R0, L);
-        end;
-      LookBack(0);                               { full simulation }
-      RepairRow(L);
-      FillChar(CvRow, SizeOf(CvRow), 0);
-      if NeedFix[Y] then
-      begin
-        WRow[S - R0] := FixA[Y];  WRow[S + 1 - R0] := FixB[Y];
-      end;
-      for X := 0 to CEG_SCR_W - 2 do
-        if WRow[S - R0 + X] <> VramM[Y, (S + X) AND 511] then
-        begin
-          Inc(Bad);
-          if First then
-          begin
-            WriteLn('first mismatch: frame ', N, ' S=', S, ' y=', Y, ' x=', X,
-                    ' want ', WRow[S - R0 + X], ' have ', VramM[Y, (S + X) AND 511]);
-            First := False;
-          end;
-        end;
-    end;
+    Bad := Bad + CompareFull(N, First);
     if Bad > 0 then Inc(BadF);
   end;
   Steps := 1;
@@ -2612,6 +3222,161 @@ BEGIN
           GunHP[2] > 0, GunHP[3] > 0, GunHP[4] > 0);
 END;
 {$ENDIF}
+
+PROCEDURE Bot;
+{ flies for GameCheck: civilians first (land beside each), then back
+  to the helipad; with NoDamage off it waits above a gun instead }
+VAR I, T, TX, TY, D : Integer;
+BEGIN
+  KeyDown[SC_LEFT] := False;  KeyDown[SC_RIGHT] := False;
+  KeyDown[SC_UP] := False;  KeyDown[SC_DOWN] := False;  KeyDown[SC_SPACE] := False;
+  TY := 40;  TX := HXw;
+  if not NoDamage then
+  begin
+    { rank 2: hover in front of the first gun that is left }
+    T := -1;
+    for I := NGuns - 1 downto 0 do
+      if GunHP[I] > 0 then T := I;
+    if T >= 0 then TX := GunX[T] - 40;
+    TY := 60;
+  end
+  else if Aboard < NCivs then
+  begin
+    T := -1;  D := 32767;
+    for I := 0 to NCivs - 1 do
+    begin
+      if CivSt[I] = 1 then D := -1;                { someone is running: stay down }
+      if (CivSt[I] = 0) and (Abs(CivX[I] - HXw) < D) then
+      begin
+        D := Abs(CivX[I] - HXw);  T := I;
+      end;
+    end;
+    if D < 0 then TY := 200
+    else if T >= 0 then
+    begin
+      TX := CivX[T] + 3 + 20;
+      if TX > LW - 20 then TX := CivX[T] + 3 - 20;
+      if Abs(HXw - TX) <= 2 then TY := 200;          { land }
+    end;
+  end
+  else
+  begin
+    TX := HELIPAD_X;
+    if Abs(HXw - TX) <= 2 then TY := 200;
+  end;
+  if Grounded and (TY = 200) then Exit;             { wait on the ground }
+  if HXw < TX - 1 then KeyDown[SC_RIGHT] := True
+  else if HXw > TX + 1 then KeyDown[SC_LEFT] := True;
+  if HY < TY - 1 then KeyDown[SC_DOWN] := True
+  else if HY > TY + 1 then KeyDown[SC_UP] := True;
+  KeyDown[SC_SPACE] := (Tick MOD 20) = 0;
+END;
+
+{$IFDEF FRONTLINUX}
+PROCEDURE ShotPPM(Name : STRING);
+{ the visible playfield as the chip shows it, for checking screens }
+VAR
+  F : FILE;
+  Y, X : Integer;
+  Row, R1, G1, B1 : TCegRow;
+  Ln : ARRAY[0..3 * CEG_SCR_W - 1] OF Byte;
+  H : STRING;
+BEGIN
+  Assign(F, Name);
+  Rewrite(F, 1);
+  H := 'P6' + #10 + '320 184' + #10 + '255' + #10;
+  BlockWrite(F, H[1], Length(H));
+  for Y := 0 to ROWS - 1 do
+  begin
+    ModelRow(Y, Row);
+    CegSimRow(Row, R1, G1, B1);
+    for X := 0 to CEG_SCR_W - 1 do
+    begin
+      Ln[3 * X] := R1[X];  Ln[3 * X + 1] := G1[X];  Ln[3 * X + 2] := B1[X];
+    end;
+    BlockWrite(F, Ln, 3 * CEG_SCR_W);
+  end;
+  Close(F);
+END;
+
+{$ENDIF}
+
+PROCEDURE GameCheck(VAR GF : Text);
+{ arg G: a scripted session through every state: title, high
+  scores, title, a won game (rank 1, no damage), New Game+ (rank 2)
+  until shot down, game over, title.  In the preview every picture is
+  compared with a full composition; on DOS (report in HELICEG.GCK) it
+  runs the real screens and writes the high-score file. }
+VAR N, Ph : Integer;
+  Bad, BadF : LongInt;
+  First : Boolean;
+  PhN : LongInt;
+BEGIN
+  {$IFDEF FRONTLINUX}
+  NoSave := True;
+  {$ENDIF}
+  NoDamage := True;
+  Bad := 0;  BadF := 0;  First := True;
+  Ph := 0;  PhN := 0;
+  N := 0;
+  Steps := 2;
+  repeat
+    Inc(N);  Inc(PhN);
+    FillChar(Pressed, SizeOf(Pressed), False);
+    case Ph of
+      0: if PhN = 80 then begin Pressed[SC_TAB] := True; Ph := 1; PhN := 0; end;
+      1: if PhN = 120 then begin Pressed[SC_SPACE] := True; Ph := 2; PhN := 0; end;
+      2: if PhN = 60 then begin Pressed[SC_SPACE] := True; Ph := 3; PhN := 0; end;
+      3: begin
+           Bot;
+           if State = GS_WIN then
+           begin
+             WriteLn(GF, 'won at picture ', N, ', score ', Score, ', aboard ', Aboard, '/', NCivs,
+                     ', guns ', GunsKilled, ', bombs ', Bombs);
+             Ph := 4;  PhN := 0;
+           end;
+         end;
+      4: if PhN = 120 then
+         begin
+           Pressed[SC_SPACE] := True;  NoDamage := False;  Ph := 5;  PhN := 0;
+         end;
+      5: begin
+           Bot;
+           if State = GS_OVER then
+           begin
+             WriteLn(GF, 'shot down at picture ', N, ', rank ', Rank, ', score ', Score);
+             Ph := 6;  PhN := 0;
+           end;
+         end;
+      6: if PhN = 120 then begin Pressed[SC_SPACE] := True; Ph := 7; PhN := 0; end;
+      7: if PhN = 60 then Ph := 8;
+    end;
+    if (Ph <> 3) and (Ph <> 5) then
+    begin
+      KeyDown[SC_LEFT] := False;  KeyDown[SC_RIGHT] := False;
+      KeyDown[SC_UP] := False;  KeyDown[SC_DOWN] := False;  KeyDown[SC_SPACE] := False;
+    end;
+    StateKeys;
+    if State = GS_TITLE then TitleColour;
+    Advance(False);
+    CheckEnd;
+    if StatusDirty then ShowStatus;
+    {$IFDEF FRONTLINUX}
+    Bad := Bad + CompareFull(N, First);
+    if PhN = 100 then
+      case Ph of
+        1: ShotPPM('G_SCORES.PPM');
+        4: ShotPPM('G_WIN.PPM');
+        6: ShotPPM('G_OVER.PPM');
+      end;
+    if (Ph = 3) and (PhN = 300) then ShotPPM('G_PLAY.PPM');
+    if (Ph = 0) and (PhN = 70) then ShotPPM('G_TITLE.PPM');
+    if (Ph = 5) and (PhN = 150) then ShotPPM('G_RANK2.PPM');
+    {$ENDIF}
+  until (Ph = 8) or (N > 30000);
+  WriteLn(GF, 'HELICEG game check: ', N, ' pictures, phase ', Ph, ', wrong pixels ', Bad,
+          ', high scores ', NHisc);
+END;
 
 PROCEDURE Verify;
 { arg V: 400 frames forward, 300 frames return mode, autopilot }
@@ -2748,7 +3513,8 @@ VAR
 BEGIN
   FixOn := True;  Paused := False;  DoBench := False;  DoVerify := False;
   Fresh := False;  DoLevel := False;  DoCheck := False;  DoComp := False;
-  DoExitTest := False;  NFrames := 0;  NSteps := 0;
+  DoExitTest := False;  NFrames := 0;  NSteps := 0;  Quit := False;
+  DoGame := False;  NoDamage := False;  NoSave := False;
   for I := 1 to ParamCount do
   begin
     Arg := ParamStr(I);
@@ -2760,6 +3526,7 @@ BEGIN
     if UpCase(Arg[1]) = 'T' then DoCheck := True;
     if UpCase(Arg[1]) = 'C' then DoComp := True;
     if UpCase(Arg[1]) = 'X' then DoExitTest := True;
+    if UpCase(Arg[1]) = 'G' then DoGame := True;
   end;
   {$IFDEF HARDWARE}
   if MaxAvail < LongInt(SizeOf(TBg)) * NCH + 1024 then
@@ -2779,7 +3546,7 @@ BEGIN
   FontSeg := Reg.ES;  FontOfs := Reg.BP;
   ModeX;
 {$ELSE}
-  WindowTitle := 'HELICEG  heli-rescue on CEG Mode 15 (phase 2)';
+  WindowTitle := 'HELICEG  heli-rescue on CEG Mode 15 (phase 3)';
   GraphDriver := VESA;
   GraphMode   := CEG_M_VESA_32BPP;
   InitGraph(GraphDriver, GraphMode, '');
@@ -2808,20 +3575,19 @@ BEGIN
   end;
   NDirty := 0;  NRect := 0;  LandChanged := False;
   FillChar(CvRow, SizeOf(CvRow), 0);
-  ShootCD := 0;  BombCD := 0;  Aboard := 0;  FirePower := 1;  StressFire := False;
-  WantShoot := False;  WantBomb := False;
-  RndS := 12345;
+  StressFire := False;
+  NObj := 0;
+  New(TxtPix);
+  ClearTexts;
+  TestMode := DoVerify or DoBench or DoCheck or DoComp or DoLevel or DoExitTest;
+  DoAuto := TestMode;
+  State := GS_PLAY;
+  LoadHisc;
   Status('HELICEG: building the level (first start only)...', '');
   GetLevel(Fresh);
-  PlaceObjects;
-  LandChanged := False;
+  ResetLevel(1);
+  if not TestMode then EnterTitle(False);
   ShowStatus;
-
-  FullLoad;
-  {$IFDEF HARDWARE}
-  SetStart;
-  SetPan;
-  {$ENDIF}
   KbdInstall;
   {$IFDEF HARDWARE}
   TimerInstall;
@@ -2840,6 +3606,7 @@ BEGIN
     CloseGraph;
     Halt;
   end;
+
   if DoLevel then
   begin
     LevelPPM;
@@ -2847,6 +3614,21 @@ BEGIN
     Halt;
   end;
   {$ENDIF}
+  if DoGame then
+  begin
+    {$IFDEF FRONTLINUX}
+    GameCheck(Output);
+    CloseGraph;
+    {$ELSE}
+    Assign(FT, 'HELICEG.GCK');
+    Rewrite(FT);
+    GameCheck(FT);
+    Close(FT);
+    SetCegMode(NO_CEG);
+    SetVideoMode($03);
+    {$ENDIF}
+    Halt;
+  end;
   if DoVerify or DoBench then
   begin
     if DoVerify then Verify;
@@ -2880,61 +3662,36 @@ BEGIN
     LastT := NowT;
     {$ENDIF}
     KbdPoll;
-    if Hit(SC_F) then
-    begin
-      FixOn := not FixOn;
-      {$IFDEF HARDWARE}
-      if not FixOn then
-      begin
-        PutColumn(S);
-        PutColumn(S + 1);
-      end;
-      {$ENDIF}
-      ComputeFix;
-      {$IFDEF HARDWARE}
-      PutFix;
-      {$ENDIF}
-      ShowStatus;
-    end;
-    if Hit(SC_R) then
-    begin
-      if AutoSpeed > 0 then AutoSpeed := SCROLL_RETURN
-      else AutoSpeed := SCROLL_NORMAL;
-      ShowStatus;
-    end;
-    if Hit(SC_T) then
-    begin
-      Theme := (Theme + 1) MOD N_THEMES;
-      LoadTheme;
-      ShowStatus;
-    end;
-    if Hit(SC_P) then Paused := not Paused;
-    if not Paused then
+    StateKeys;
+    if State = GS_TITLE then TitleColour;
+    if not Paused or (State <> GS_PLAY) then
     begin
       I := Ord(Grounded);
       Advance(True);
-      if Ord(Grounded) <> I then ShowStatus;
+      if Ord(Grounded) <> I then StatusDirty := True;
     end
     else
       WaitRetrace;
+    CheckEnd;
+    if StatusDirty then ShowStatus;
     {$IFDEF HARDWARE}
     Inc(F0);
     if Ticks - T0 >= 36 then
     begin
       Str(F0 * 18.2065 / (Ticks - T0) : 0 : 1, FpsStr);
-      ShowStatus;
+      StatusDirty := True;
       T0 := Ticks;  F0 := 0;
     end;
     {$ENDIF}
     Inc(NFrames);  Inc(NSteps, Steps);
-  until KeyDown[SC_ESC] or (DoExitTest and (NFrames >= 1400));
+  until Quit or (TestMode and KeyDown[SC_ESC]) or (DoExitTest and (NFrames >= 1400));
   {$IFDEF HARDWARE}
   if DoExitTest then
   begin
     { arg X: the real loop for 1400 pictures, then a report }
     Assign(FT, 'HELICEG.FPS');
     Rewrite(FT);
-    WriteLn(FT, 'HELICEG p2 main loop: ', NFrames, ' pictures, ', NSteps, ' logic steps, ',
+    WriteLn(FT, 'HELICEG p3 main loop: ', NFrames, ' pictures, ', NSteps, ' logic steps, ',
             (Ticks - TX0) / 18.2065 : 0 : 1, ' s, timer ', TimerT / 700.2 : 0 : 1, ' s');
     Close(FT);
   end;

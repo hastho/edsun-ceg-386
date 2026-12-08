@@ -438,7 +438,7 @@ frame shows two solids of the new pair) and the helicopter row by row.
 
 ---
 
-### HELICEG — porting heli-rescue (phases 1 and 2)
+### HELICEG — porting heli-rescue (phases 1 to 3)
 
 `HELICEG.PAS` (GPL v2) ports the author's game
 [heli-rescue](https://github.com/hastho/heli-rescue) to the 386 with CEG.
@@ -480,6 +480,15 @@ picture on every second retrace (35 fps) and scrolls 2 px per picture.  A
 rate.  The compositor stays in readable Pascal with a few small assembler
 loops; a full assembler rewrite would have reached 70 fps only with fewer
 bullets.  Measured: 34.2 fps under constant full fire, 35.0 in normal play.
+
+Phase 3 makes it the game: title, play, mission complete, game over and high
+scores (top ten in `HELICEG.HI`), 3 hit points with blinking, 5 bombs, score,
+return to base when all civilians are aboard, and heli-rescue's New Game+
+ranks.  Screen text is drawn as sprite images through the same compositor.
+The result screens dim the scene with a palette change only: every CEG blend
+is mixed from palette colours, so all in-between shades dim with it.  Arg `G`
+plays a scripted session through every screen; in the preview each of its
+~1,900 pictures matches a full composition.
 
 ## Building for DOS with Turbo Pascal 5.5 / 6.0
 
