@@ -37,7 +37,6 @@ COPPER
 WALKER
 SCROLLT
 SCROLLT.LND
-*.avi
 HELIT
 HELIT.LND
 HELICEG
@@ -56,3 +55,9 @@ CEG_DEMO.PAS
 EDP_DEMO.PAS
 BIOSGRAF.INC
 original_ct/CEGMODE.INC
+
+# Video captures and mkvideo.sh output
+*.avi
+*.mp4
+*.mkv
+*_check.png
