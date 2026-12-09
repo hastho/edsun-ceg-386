@@ -236,8 +236,6 @@ without any surviving copy of the original Panacea DLD to reference.
 | `WALKER.PAS` | Adventure-style scene: walking sprite over a CEG background with local run repair |
 | `SCROLLT.PAS` | Mode X hardware scroll test: pre-encoded landscape, left-edge fix, split-screen status |
 | `HELIT.PAS` | Helicopter sprite over the hardware-scrolled CEG landscape (heli-rescue groundwork) |
-| `art.htm` | c't 11/91 article by Achim Kalwa — primary technical reference |
-| `ceg-pc-mag.md` | PC Magazine Feb 12, 1991 preview — only known period product review |
 
 ---
 
@@ -668,8 +666,9 @@ restores full speed.
 ## References
 
 - Achim Kalwa, *"Alles paletti — Mehr als 700 000 Farben auf VGA-Karte mit CEG-Chip"*,
-  c't 11/91 (`art.htm` in this repository)
+  c't 11/91 — the primary technical reference (not included here: copyright Heise)
 - Matthew J. Ross, *"Northgate, Icon Feature Edsun Continuous Edge Graphics"*,
-  PC Magazine, February 12, 1991, pp. 189–190 (`ceg-pc-mag.md` in this repository)
-- Analog Devices ADV7141 / ADV7146 / ADV7148 datasheets
+  PC Magazine, February 12, 1991, pp. 189–190 — the only known period product review
+  (not included here: copyright Ziff Davis)
+- Analog Devices ADV7141 / ADV7146 / ADV7148 datasheets (not included here)
 - Edsun Laboratories CEG-DSP-DAC application notes
