@@ -221,22 +221,27 @@ CONST
   REP     = 1;
 
   { Standard VGA 16-colour palette, 8-bit per channel (0..255).
-    Source: BIOS default palette for modes 0Dh, 0Eh, 10h, 12h.
-    The ADV7146 DAC is 6-bit; these values are the 6-bit entries
-    left-shifted by 2 (i.e. multiplied by 4, then the low 2 bits
-    are replicated by BIOS to give full 8-bit range).
-    Used by the emulation path to compute real-time blend output. }
+    Source: BIOS default palette for modes 0Dh, 0Eh, 10h, 12h:
+    6-bit levels 00/15/2A/3F = 0/84/168/255 in 8 bits.
+      0 black      1 blue          2 green        3 cyan
+      4 red        5 magenta       6 brown        7 light gray
+      8 dark gray  9 light blue   10 light green 11 light cyan
+     12 light red 13 light magenta 14 yellow     15 white
+    (Until 2026-12-09 brown and 9..14 were wrong here, e.g. light
+    green was 0,0,255; SetVgaPalette also sent these 8-bit values
+    unshifted to the 6-bit DAC, so 168 became 40, not 42.)
+    Used by SetVgaPalette and by the emulation path. }
   VGA_PAL_R : ARRAY[0..15] OF Byte = (
       0,   0,   0,   0, 168, 168, 168, 168,
-     84,   0,   0,   0, 255, 255, 255, 255
+     84,  84,  84,  84, 255, 255, 255, 255
   );
   VGA_PAL_G : ARRAY[0..15] OF Byte = (
-      0,   0, 168, 168,   0,   0, 168, 168,
-     84,   0,   0, 255,   0,   0, 255, 255
+      0,   0, 168, 168,   0,   0,  84, 168,
+     84,  84, 255, 255,  84,  84, 255, 255
   );
   VGA_PAL_B : ARRAY[0..15] OF Byte = (
       0, 168,   0, 168,   0, 168,   0, 168,
-     84, 255, 255, 255,   0, 255,   0, 255
+     84, 255,  84, 255,  84, 255,  84, 255
   );
 
 VAR
@@ -361,6 +366,7 @@ END;
 
   Uses BIOS INT 10h AX=$1012 (set block of DAC registers) to
   write palette entries 0..15 with the standard EGA/VGA colours.
+  CEG is off here, so the DAC takes 6-bit values: VGA_PAL_* >> 2.
   Must be called BEFORE activating any CEG mode: writing palette
   register 191 ($BF) or 223 ($DF) while CEG is already active
   would accidentally disable it.
@@ -376,9 +382,9 @@ BEGIN
   {$IFDEF HARDWARE}
   for i := 0 to 15 do
   begin
-    Pal[i*3+0] := VGA_PAL_R[i];
-    Pal[i*3+1] := VGA_PAL_G[i];
-    Pal[i*3+2] := VGA_PAL_B[i];
+    Pal[i*3+0] := VGA_PAL_R[i] SHR 2;   { 6-bit DAC values }
+    Pal[i*3+1] := VGA_PAL_G[i] SHR 2;
+    Pal[i*3+2] := VGA_PAL_B[i] SHR 2;
   end;
   Reg.AX := $1012;
   Reg.BX := 0;
