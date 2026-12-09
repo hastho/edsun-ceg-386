@@ -672,3 +672,9 @@ restores full speed.
   (not included here: copyright Ziff Davis)
 - Analog Devices ADV7141 / ADV7146 / ADV7148 datasheets (not included here)
 - Edsun Laboratories CEG-DSP-DAC application notes
+
+## License
+
+This repository is licensed under the GNU General Public License, version 2
+(see `LICENSE`).  The articles and datasheets listed under References are not
+part of it.
