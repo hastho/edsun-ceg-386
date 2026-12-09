@@ -1,0 +1,13 @@
+brightness full: 42 -> 3, 100 -> 21, 255 -> 165
+brightness off: 42 -> 42, 100 -> 100, 255 -> 255
+brightness mild: 42 -> 12, 100 -> 49, 255 -> 219
+won at picture 1123, score 1900, aboard 8/8, guns 3, bombs 5
+shot down at picture 1569, rank 2, score 600
+demo started after 702 pictures on the title
+demo ended by a key, back on the title
+timer ticks per picture (20 = 35 fps), pictures 2 to 120 of the game:
+20 20 20 20 19 20 20 20 20 21 20 20 20 20 20 20 19 20 20 20 21 20 30 19 20 20 20 20 21 20 20 20 20 20 19 20 20 20 20 21 20 20 20 19 20 20 20 20 20 20 21 20 19 20 20 20 20 20 20 20 31 20 19 20 20 20 20 20 20 20 19 22 18 20 20 20 20 20 20 20 19 20 20 21 20 20 20 20 20 20 20 20 20 19 20 20 20 20 20 20 21 20 20 19 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 
+loading screen read from HELICEG.LDS in 0.80 s
+  of it on disk 0.15 s, 32 colour updates 0.23 s
+sound: FM chip TRUE, tunes 2, music writes 8566, Sound Blaster TRUE (probe IRQ test A544 I5 D1), effects 154, end interrupts 152
+HELICEG game check: 2792 pictures, phase 11, wrong pixels 0, high scores 10

@@ -85,3 +85,13 @@ rank 2 reached).  `vram/HELICEG_HW_p3`: the same 23 bytes as p1d/p2 differ.
 found the card on IRQ 5 (BLASTER said 7), 103 of 103 effects ended with their
 interrupt; pictures 2 to 120 of a game take 20 timer ticks (35 fps) with a few
 of 30.
+
+`HELICEG_p5_load.png`: the phase 5 loading screen (brightness mild) while the
+level loads.  `HELICEG_p5_demo.png`: the demo mode (before the brightness
+correction).  `HELICEG_p5_game.png`: the evening theme with brightness mild.
+`HELICEG_p5_bright_off/mild/full.png`: the title with the three settings of
+key `G`; full matches the preview within a few levels.
+`bench/HELICEG_p5_GCK_ENC.TXT` and `bench/HELICEG_p5_GCK.TXT` (`HELICEG G`,
+integer palette): loading screen encoded in 19.0 s, read from `HELICEG.LDS`
+in 0.80 s (0.15 s disk, 32 colour updates 0.23 s); demo started after 702
+pictures on the title and ended by a key; 0 wrong pixels.

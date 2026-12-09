@@ -200,6 +200,8 @@ CONST
   GS_TITLE = 0;  GS_PLAY = 1;  GS_WIN = 2;  GS_OVER = 3;  GS_SCORES = 4;
   HELI_HP = 3;  N_HISC = 10;
   HISC_FILE = 'HELICEG.HI';
+  GAM_FILE = 'HELICEG.GAM';               { the brightness choice (key G) }
+  GAM_NAME : ARRAY[0..2] OF STRING[4] = ('off', 'mild', 'full');
 
   { helicopter, 24 x 12, facing right }
   HW_ = 24;  HH_ = 12;
@@ -244,6 +246,15 @@ VAR
   FixOn, Paused, DoBench, DoVerify, Fresh, DoAuto, DoLevel, DoCheck, DoComp, DoExitTest : Boolean;
   Arg     : STRING;
   I       : Integer;
+  TimerT  : LongInt;                     { 700 Hz timer (DOS) }
+  { the theme's colours as computed; the DAC shows them at FadeCur %,
+    which moves towards FadeTo by 10 per picture }
+  BaseR, BaseG, BaseB : ARRAY[0..255] OF Byte;
+  FadeCur, FadeTo : Integer;
+  GamF    : Integer;                     { brightness read at start (key G) }
+  GamT    : Text;
+  Demo    : Boolean;                     { the title's demo game runs }
+  TitleIdle : Integer;                   { pictures on the title without a key }
   FpsStr  : STRING[12];
   { helicopter: world centre x, top y }
   HXw, HY, Face, Rotor : Integer;
@@ -300,7 +311,7 @@ VAR
   {$ENDIF}
   {$IFDEF HARDWARE}
   Ticks   : LongInt ABSOLUTE $0040:$006C;
-  T0, F0, LastT, NowT, TX0 : LongInt;
+  T0, F0, LastT, NowT, TX0, TT0 : LongInt;
   FT      : Text;
   FontSeg, FontOfs : Word;
   {$ELSE}
@@ -349,8 +360,25 @@ BEGIN
        Sc(TC[Theme, C1, 1], F1), Sc(TC[Theme, C1, 2], F1));
 END;
 
-PROCEDURE LoadTheme;
+PROCEDURE DimPal(Pct : Integer);
+{ the theme's colours at Pct percent: fades, and the dimmed scene
+  behind heli-rescue's result screens.  With CEG this is only a
+  palette change: every blend is made from palette colours, so dimming
+  the level and sprite colours dims every mixed pixel too.  The text
+  colours stay bright (L_TITLE is TitleColour's). }
+VAR I : Integer;
 BEGIN
+  for I := CEG_FIRST_RAMP to CEG_FIRST_RAMP + CEG_RAMP_LAST do
+    CegSetPal8(I, BaseR[I] * Pct DIV 100, BaseG[I] * Pct DIV 100, BaseB[I] * Pct DIV 100);
+  for I := 225 to L_GRN do
+    CegSetPal8(I, BaseR[I] * Pct DIV 100, BaseG[I] * Pct DIV 100, BaseB[I] * Pct DIV 100);
+  for I := L_SHAD to L_TGRY do CegSetPal8(I, BaseR[I], BaseG[I], BaseB[I]);
+END;
+
+PROCEDURE LoadTheme;
+VAR I : Integer;
+BEGIN
+  CegPalHold := True;                    { computed first, shown faded }
   if Theme = 3 then
   begin
     Seg2(R_SKY, 15, 30, 10, 20, 120, 50, 40);       { volcanic dusk }
@@ -395,20 +423,14 @@ BEGIN
   CegSetPal8(L_TR,   240,  60,  50);
   CegSetPal8(L_TG,    80, 230,  80);
   CegSetPal8(L_TGRY, 200, 200, 200);
+  CegPalHold := False;
+  for I := 0 to 255 do
+  begin
+    BaseR[I] := CegR8[I];  BaseG[I] := CegG8[I];  BaseB[I] := CegB8[I];
+  end;
+  DimPal(FadeCur);
 END;
 
-PROCEDURE DimPal(Pct : Integer);
-{ heli-rescue darkens the picture behind its result screens.  With CEG
-  this is only a palette change: every blend is made from palette
-  colours, so dimming the level and sprite colours dims every mixed
-  pixel too.  The text colours stay bright.  LoadTheme undoes it. }
-VAR I : Integer;
-BEGIN
-  for I := CEG_FIRST_RAMP to CEG_FIRST_RAMP + CEG_RAMP_LAST do
-    CegSetPal8(I, CegR8[I] * Pct DIV 100, CegG8[I] * Pct DIV 100, CegB8[I] * Pct DIV 100);
-  for I := 225 to L_GRN do
-    CegSetPal8(I, CegR8[I] * Pct DIV 100, CegG8[I] * Pct DIV 100, CegB8[I] * Pct DIV 100);
-END;
 
 { ===============================================================
   Level
@@ -473,6 +495,525 @@ BEGIN
       end;
     end;
   end;
+END;
+
+PROCEDURE Status(L1, L2 : STRING);
+{$IFDEF HARDWARE}
+CONST
+  Old1 : STRING = '';
+  Old2 : STRING = '';
+  PROCEDURE Txt(S : STRING; VAR Old : STRING; Y0 : Integer; Col : Byte);
+  VAR
+    C, Ry, Bt, Pl : Integer;
+    Bits : Byte;
+    N, O : Char;
+  BEGIN
+    for C := 1 to CEG_SCR_W DIV 8 do
+    begin
+      if C <= Length(S) then N := S[C] else N := ' ';
+      if C <= Length(Old) then O := Old[C] else O := ' ';
+      if N <> O then
+        for Pl := 0 to 3 do
+        begin
+          PortW[$3C4] := (1 SHL Pl) SHL 8 + $02;
+          for Ry := 0 to 7 do
+          begin
+            Bits := Mem[FontSeg : FontOfs + Ord(N) * 8 + Ry];
+            Bt := Pl;
+            while Bt < 8 do
+            begin
+              if (Bits AND ($80 SHR Bt)) <> 0 then
+                Mem[$A000 : (Y0 + Ry) * BPR + ((C - 1) * 8 + Bt) SHR 2] := Col
+              else
+                Mem[$A000 : (Y0 + Ry) * BPR + ((C - 1) * 8 + Bt) SHR 2] := 0;
+              Inc(Bt, 4);
+            end;
+          end;
+        end;
+    end;
+    Old := S;
+  END;
+{$ENDIF}
+BEGIN
+  {$IFDEF HARDWARE}
+  if Length(L1) > 40 then L1[0] := #40;
+  if Length(L2) > 40 then L2[0] := #40;
+  Txt(L1, Old1, 0, 15);
+  Txt(L2, Old2, 8, 7);
+  {$ELSE}
+  SetFillStyle(SolidFill, 0);
+  Bar(0, CEG_DRAW_H, CEG_SCR_W - 1, CEG_SCR_H - 1);
+  SetColor($FFFFFF);
+  OutTextXY(0, CEG_DRAW_H, L1);
+  SetColor($A8A8A8);
+  OutTextXY(0, CEG_DRAW_H + 8, L2);
+  {$ENDIF}
+END;
+
+{ ===============================================================
+  Loading screen.  A CEG picture drawn once: a sky made of 30 palette
+  entries, a title of 25, a bar of 25.  It moves by palette alone:
+  the 80 entries get new colours 50 times a second, and every blended
+  pixel between two entries changes with them, so no pixel in VRAM is
+  redrawn (only the bar's rows, when it grows).
+  =============================================================== }
+CONST
+  LD_TXT : ARRAY[1..3] OF STRING[40] =
+    ('HELI RESCUE', 'CEG EDITION', 'palette animation - no pixel redrawn');
+  LD_SC  : ARRAY[1..3] OF Integer = (3, 2, 1);
+  LD_Y   : ARRAY[1..3] OF Integer = (26, 60, 168);
+  LD_BY0 = 138;  LD_BY1 = 149;  LD_BX0 = 40;  LD_BX1 = 279;
+  LD_STEP = 14;                          { timer ticks per colour step }
+  LD_SKY = R_SKY;  LD_BAR = R_MNT;  LD_LET = R_HIL;   { the ramps }
+  LD_ROT = R_DRT;                        { 40 entries: one rotor turn }
+  LD_HX = 122;  LD_HY = 81;              { helicopter, 3 times the sprite }
+  LD_RX = 160;  LD_RY = 84;              { rotor disc: centre, half axes }
+  LD_RA = 78.0;  LD_RB = 6.0;
+
+VAR
+  LdSA, LdCA, LdW : ARRAY[0..CEG_SCR_W - 1] OF Single;
+  LdSB, LdCB : ARRAY[0..ROWS - 1] OF Single;
+  LdFill, LdBright : Integer;
+  LdLast, LdT0 : LongInt;
+  LdOn : Boolean;
+  LdDraw : LongInt;                      { ticks to draw the picture }
+  LdIO, LdPalN, LdPalT : LongInt;        { of it: ticks on disk, colour updates, their ticks }
+  LdCached : Boolean;                    { it came from HELICEG.LDS }
+  LdCount : Boolean;                     { LdStart running: count }
+  LdWhat : STRING[40];
+  LdStops : ARRAY[0..CEG_RAMP_N - 1] OF Boolean;   { the theme's, kept }
+  {$IFDEF FRONTLINUX}
+  LdImg : ^TBg;
+  LdClk : LongInt;
+  {$ENDIF}
+
+FUNCTION LdClock : LongInt;
+BEGIN
+  {$IFDEF HARDWARE}
+  asm cli end;
+  LdClock := TimerT;
+  asm sti end;
+  {$ELSE}
+  Inc(LdClk, 2);                         { the preview has no timer }
+  LdClock := LdClk;
+  {$ENDIF}
+END;
+
+FUNCTION LdLetter(N, X, Y : Integer) : Boolean;
+{ is (X, Y) in a letter of text N (centred, LD_SC[N] times the font)? }
+VAR W, X0, C, Sc : Integer;
+  Ch : Byte;
+BEGIN
+  LdLetter := False;
+  Sc := LD_SC[N];
+  if (Y < LD_Y[N]) or (Y >= LD_Y[N] + 8 * Sc) then Exit;
+  W := Length(LD_TXT[N]) * 8 * Sc;
+  X0 := (CEG_SCR_W - W) DIV 2;
+  if (X < X0) or (X >= X0 + W) then Exit;
+  C := (X - X0) DIV (8 * Sc);
+  Ch := Ord(LD_TXT[N][C + 1]);
+  if (Ch < 32) or (Ch > 126) then Exit;
+  LdLetter := (F8[(Ch - 32) * 8 + (Y - LD_Y[N]) DIV Sc] AND
+               ($80 SHR (((X - X0) MOD (8 * Sc)) DIV Sc))) <> 0;
+END;
+
+FUNCTION LdHeli(X, Y : Integer) : Byte;
+{ the game's helicopter sprite, 3 times, without its rotor row }
+VAR R, C : Integer;
+BEGIN
+  LdHeli := 0;
+  R := (Y - LD_HY) DIV 3;  C := (X - LD_HX) DIV 3;
+  if (Y < LD_HY + 3) or (R > HH_ - 1) or (X < LD_HX) or (C > HW_ - 1) then Exit;
+  case HELI_A[R][C + 1] of
+    'K': LdHeli := 225;
+    'G': LdHeli := 226;
+    'O': LdHeli := 227;
+    'L': LdHeli := 228;
+    'D': LdHeli := 229;
+    'W': LdHeli := 230;
+  end;
+END;
+
+FUNCTION LdRotor(X, Y : Integer; VAR P : TFloat) : Boolean;
+{ inside the rotor disc: P = position on the rotor ramp by the angle
+  around the hub, so that 40 entries hold one turn }
+VAR U, V, A : TFloat;
+BEGIN
+  LdRotor := False;
+  U := (X - LD_RX) / LD_RA;  V := (Y - LD_RY) / LD_RB;
+  if U * U + V * V > 1.0 then Exit;
+  if U > 0.0 then A := ArcTan(V / U)
+  else if U < 0.0 then
+  begin
+    if V >= 0.0 then A := ArcTan(V / U) + Pi else A := ArcTan(V / U) - Pi;
+  end
+  else if V >= 0.0 then A := Pi / 2.0
+  else A := -Pi / 2.0;
+  P := LD_ROT + 39.0 * (A + Pi) / (2.0 * Pi);
+  LdRotor := True;
+END;
+
+PROCEDURE LdCyc(U : Integer; VAR R, G, B : Integer);
+{ a colour wheel through night blue, violet, rose, gold and teal;
+  U counts in 1/560 turns (one turn = 8 s) }
+CONST
+  KR : ARRAY[0..5] OF Integer = ( 12,  80, 210, 255,  40,  12);
+  KG : ARRAY[0..5] OF Integer = ( 16,  30,  60, 180, 160,  16);
+  KB : ARRAY[0..5] OF Integer = ( 70, 150, 120,  60, 170,  70);
+VAR K, F : Integer;
+BEGIN
+  U := U MOD 560;
+  if U < 0 then Inc(U, 560);
+  K := U DIV 112;                        { 5 keyframe steps per turn }
+  F := U MOD 112;
+  R := KR[K] + ((KR[K + 1] - KR[K]) * F + 56) DIV 112;
+  G := KG[K] + ((KG[K + 1] - KG[K]) * F + 56) DIV 112;
+  B := KB[K] + ((KB[K + 1] - KB[K]) * F + 56) DIV 112;
+END;
+
+PROCEDURE LdSet(I, R, G, B : Integer);
+BEGIN
+  CegSetPal8(I, R * LdBright DIV 100, G * LdBright DIV 100, B * LdBright DIV 100);
+END;
+
+PROCEDURE LdPalette(T : LongInt);
+{ the colours at timer tick T: the sky turns once in 8 s, a glint runs
+  down the title letters every 2 s, the rotor turns twice a second.
+  16-bit integers only: with the 3C87 the same in floating point took
+  18 ms, nearly all of the 20 ms between two updates, and LongInt
+  division is a slow runtime call in TP }
+VAR I, K, R, G, B, SR, SG, SB, Tw, F, D, W, V : Integer;
+BEGIN
+  Tw := T MOD 5600;               { sky 5600, glint 1400, rotor 350 ticks }
+  for I := 0 to 29 do
+  begin
+    LdCyc(I * 448 DIV 29 - Tw DIV 10, R, G, B);    { 0.8 turn over the sky }
+    LdSet(CEG_FIRST_RAMP + LD_SKY + I, R, G, B);
+  end;
+  { F and D in 1/1000 of the letters' height, W in 1/128 }
+  D := (Tw MOD 1400) DIV 7 * 9 - 400;
+  for I := 0 to 24 do
+  begin
+    F := I * 1000 DIV 24;
+    R := 255;  G := 225 - (105 * I + 12) DIV 24;  B := 120 - (100 * I + 12) DIV 24;
+    W := 1000 - Abs(F - D) * 6;
+    if W > 0 then
+    begin
+      W := W * 16 DIV 125;
+      R := R + ((255 - R) * W + 64) DIV 128;  G := G + ((255 - G) * W + 64) DIV 128;
+      B := B + ((255 - B) * W + 64) DIV 128;
+    end;
+    LdSet(CEG_FIRST_RAMP + LD_LET + I, R, G, B);
+    LdSet(CEG_FIRST_RAMP + LD_BAR + I, 30 + (150 * I + 12) DIV 24, 150 + (105 * I + 12) DIV 24,
+          170 + (70 * I + 12) DIV 24);
+  end;
+  { the rotor: two blades with a blurred trail over a faint disc of
+  sky colour; entry 39 is entry 0 again.  D in 1/3900 turn: the blade
+  below 0.04 turn (156), its trail to 0.25 (975); W in 1/128 }
+  LdCyc(13 * 448 DIV 29 - Tw DIV 10, R, G, B);
+  SR := (R * 7 + 455) DIV 10;  SG := (G * 7 + 455) DIV 10;
+  SB := (B * 7 + 485) DIV 10;
+  for I := 0 to 39 do
+  begin
+    W := 0;
+    for K := 0 to 1 do
+    begin
+      D := (I * 100 - (Tw MOD 350) * 78 DIV 7 - K * 1950) MOD 3900;
+      if D < 0 then Inc(D, 3900);
+      if D < 156 then V := 128                         { the blade }
+      else if D < 975 then V := (975 - D) DIV 3 * 77 DIV 273   { its trail }
+      else V := 0;
+      if V > W then W := V;
+    end;
+    LdSet(CEG_FIRST_RAMP + LD_ROT + I, SR + (45 - SR) * W DIV 128,
+          SG + (45 - SG) * W DIV 128, SB + (55 - SB) * W DIV 128);
+  end;
+  for I := 225 to 230 do LdSet(I, BaseR[I], BaseG[I], BaseB[I]);
+  LdSet(L_SHAD, 20, 20, 30);
+  LdSet(L_TW, 255, 255, 255);
+  LdSet(L_TGRY, 200, 200, 200);
+END;
+
+FUNCTION LdBarPix(X, Y : Integer) : Byte;
+{ the bar is made of solid colours only (24 segments from the bar
+  ramp), so that it grows by writing bytes, without encoding }
+VAR I : Integer;
+BEGIN
+  I := X - LD_BX0 - 1;
+  if (Y = LD_BY0) or (Y = LD_BY1) or (X = LD_BX0) or (X = LD_BX1) then LdBarPix := L_TGRY
+  else if (I >= LdFill) or (I MOD 10 = 9) then LdBarPix := L_SHAD
+  else LdBarPix := CEG_FIRST_RAMP + LD_BAR + I DIV 10;
+END;
+
+PROCEDURE LdPut(Y : Integer; VAR Row : TCegRow);
+{$IFDEF HARDWARE}
+VAR P, X4 : Integer;
+  Off : Word;
+{$ENDIF}
+BEGIN
+  {$IFDEF HARDWARE}
+  Off := SCR_BASE + Word(Y) * BPR;
+  for P := 0 to 3 do
+  begin
+    PortW[$3C4] := (1 SHL P) SHL 8 + $02;
+    for X4 := 0 to CEG_SCR_W DIV 4 - 1 do Mem[$A000 : Off + X4] := Row[X4 * 4 + P];
+  end;
+  {$ELSE}
+  LdImg^[Y] := Row;
+  CegPutRow(Y, Row);
+  {$ENDIF}
+END;
+
+PROCEDURE LdBar(F : Integer);
+{ the bar grows from LdFill to F: only its new bytes are written }
+VAR X, Y, F0 : Integer;
+  V : Byte;
+BEGIN
+  F0 := LdFill;
+  LdFill := F;
+  for Y := LD_BY0 + 1 to LD_BY1 - 1 do
+    for X := LD_BX0 + 1 + F0 to LD_BX0 + F do
+    begin
+      V := LdBarPix(X, Y);
+      {$IFDEF HARDWARE}
+      PortW[$3C4] := (1 SHL (X AND 3)) SHL 8 + $02;
+      Mem[$A000 : SCR_BASE + Word(Y) * BPR + Word(X SHR 2)] := V;
+      {$ELSE}
+      LdImg^[Y][X] := V;
+      {$ENDIF}
+    end;
+END;
+
+PROCEDURE LdRow(Y : Integer; VAR Row : TCegRow);
+{ one row of the picture, encoded }
+VAR X : Integer;
+  V : Single;
+  Rp : TFloat;
+  Pos : TPosRow;
+  Lit : TCegRow;
+BEGIN
+  for X := 0 to CEG_SCR_W - 1 do
+  begin
+    Lit[X] := 0;
+    { the sky: bands along a slow diagonal wave }
+    V := 0.1 + 0.78 * Y / (ROWS - 1) + 0.07 * (LdSA[X] * LdCB[Y] + LdCA[X] * LdSB[Y]) + LdW[X];
+    if V < 0.0 then V := 0.0 else if V > 1.0 then V := 1.0;
+    Pos[X] := LD_SKY + V * 29.0;
+    if (Y >= LD_BY0) and (Y <= LD_BY1) and (X >= LD_BX0) and (X <= LD_BX1) then
+      Lit[X] := LdBarPix(X, Y)
+    else if LdRotor(X, Y, Rp) then
+    begin
+      if (Abs(X - LD_RX) <= 2) and (Abs(Y - LD_RY) <= 1) then Lit[X] := 225   { hub }
+      else Pos[X] := Rp;
+    end
+    else if LdHeli(X, Y) <> 0 then Lit[X] := LdHeli(X, Y)
+    else if LdLetter(1, X, Y) then
+      Pos[X] := LD_LET + (Y - LD_Y[1]) * 24.0 / (8 * LD_SC[1] - 1)
+    else if LdLetter(1, X - 2, Y - 2) then Lit[X] := L_SHAD
+    else if LdLetter(2, X, Y) then Lit[X] := L_TW
+    else if LdLetter(2, X - 1, Y - 1) then Lit[X] := L_SHAD
+    else if LdLetter(3, X, Y) then Lit[X] := L_TGRY
+    else if LdLetter(3, X - 1, Y - 1) then Lit[X] := L_SHAD;
+  end;
+  EncodeLit(Pos, Lit, Row);
+END;
+
+{$IFDEF FRONTLINUX}
+PROCEDURE LdRedraw;
+VAR Y : Integer;
+BEGIN
+  for Y := 0 to ROWS - 1 do CegPutRow(Y, LdImg^[Y]);
+END;
+
+PROCEDURE LdShot(Name : STRING);
+VAR F : FILE;
+  Y, X : Integer;
+  R1, G1, B1 : TCegRow;
+  Ln : ARRAY[0..3 * CEG_SCR_W - 1] OF Byte;
+  H : STRING;
+BEGIN
+  Assign(F, Name);
+  Rewrite(F, 1);
+  H := 'P6' + #10 + '320 184' + #10 + '255' + #10;
+  BlockWrite(F, H[1], Length(H));
+  for Y := 0 to ROWS - 1 do
+  begin
+    CegSimRow(LdImg^[Y], R1, G1, B1);
+    for X := 0 to CEG_SCR_W - 1 do
+    begin
+      Ln[3 * X] := R1[X];  Ln[3 * X + 1] := G1[X];  Ln[3 * X + 2] := B1[X];
+    end;
+    BlockWrite(F, Ln, 3 * CEG_SCR_W);
+  end;
+  Close(F);
+END;
+{$ENDIF}
+
+PROCEDURE LdTick(Done, Total : LongInt);
+{ called often while the level is loaded or built: the bar grows, and
+  the colours move on when their time has come }
+VAR F, Y : Integer;
+  T : LongInt;
+  P : STRING[4];
+BEGIN
+  if not LdOn then Exit;
+  F := Done * (LD_BX1 - LD_BX0 - 1) DIV Total;
+  if F > LdFill then
+  begin
+    LdBar(F);
+    Str(Done * 100 DIV Total, P);
+    Status('HELI RESCUE - CEG edition', LdWhat + '  ' + P + '%');
+  end;
+  T := LdClock;
+  if T - LdLast >= LD_STEP then
+  begin
+    LdLast := T;
+    LdPalette(T);
+    if LdCount then
+    begin
+      Inc(LdPalN);  Inc(LdPalT, LdClock - T);
+    end;
+    {$IFDEF FRONTLINUX}
+    LdRedraw;
+    {$ENDIF}
+  end;
+END;
+
+PROCEDURE LdStart;
+CONST LD_CH = 23;                        { rows per disk access, 8 x 23 = 184 }
+TYPE TLdBuf = ARRAY[0..LD_CH - 1] OF TCegRow;
+VAR X, Y, J : Integer;
+  F : FILE;
+  Res : Word;
+  Ok, W : Boolean;
+  Buf : ^TLdBuf;
+  T : LongInt;
+BEGIN
+  {$IFDEF FRONTLINUX}
+  New(LdImg);
+  LdClk := 0;
+  {$ENDIF}
+  for X := 0 to CEG_SCR_W - 1 do
+  begin
+    LdSA[X] := Sin(X * 0.045);  LdCA[X] := Cos(X * 0.045);
+    LdW[X] := 0.05 * Sin(X * 0.013 + 1.1);
+  end;
+  for Y := 0 to ROWS - 1 do
+  begin
+    LdSB[Y] := Sin(Y * 0.03);  LdCB[Y] := Cos(Y * 0.03);
+  end;
+  { its own ramps: the theme's stops are kept and come back after }
+  Move(CegIsStop, LdStops, SizeOf(LdStops));
+  for X := 0 to CEG_RAMP_N - 1 do CegIsStop[X] := False;
+  CegSetStop(LD_SKY);  CegSetStop(LD_SKY + 29);
+  CegSetStop(LD_BAR);  CegSetStop(LD_BAR + 24);
+  CegSetStop(LD_LET);  CegSetStop(LD_LET + 24);
+  CegSetStop(LD_ROT);  CegSetStop(LD_ROT + 39);
+  CegSetStop(0);  CegSetStop(CEG_RAMP_LAST);
+  CegBuildStops;
+  {$IFDEF HARDWARE}
+  PortW[$3D4] := (SCR_BASE AND $FF00) + $0C;     { the window, unscrolled }
+  PortW[$3D4] := ((SCR_BASE AND $FF) SHL 8) + $0D;
+  {$ENDIF}
+  LdFill := 0;  LdBright := 100;  LdWhat := '';
+  LdT0 := LdClock;
+  LdDraw := LdT0;
+  LdLast := LdT0;
+  LdPalette(LdT0);
+  LdOn := True;
+  Status('HELI RESCUE - CEG edition', '');
+  { encoding the picture is slow: done once, then kept in HELICEG.LDS
+    like the level; the file goes in and out 23 rows at a time }
+  New(Buf);
+  LdIO := 0;  LdPalN := 0;  LdPalT := 0;  LdCount := True;
+  Ok := False;
+  Assign(F, 'HELICEG.LDS');
+  if not Fresh then
+  begin
+    {$I-} Reset(F, 1); {$I+}
+    if IOResult = 0 then
+    begin
+      Ok := FileSize(F) = LongInt(ROWS) * CEG_SCR_W;
+      Y := 0;
+      while Ok and (Y < ROWS) do
+      begin
+        T := LdClock;
+        BlockRead(F, Buf^, SizeOf(TLdBuf), Res);
+        Inc(LdIO, LdClock - T);
+        if Res <> SizeOf(TLdBuf) then Ok := False
+        else
+          for J := 0 to LD_CH - 1 do
+          begin
+            LdPut(Y, Buf^[J]);
+            LdTick(0, 1);
+            Inc(Y);
+          end;
+      end;
+      Close(F);
+    end;
+  end;
+  if not Ok then
+  begin
+    {$I-} Rewrite(F, 1); {$I+}
+    W := IOResult = 0;
+    for Y := 0 to ROWS - 1 do                   { drawn top down, animated }
+    begin
+      J := Y MOD LD_CH;
+      LdRow(Y, Buf^[J]);
+      LdPut(Y, Buf^[J]);
+      if W and (J = LD_CH - 1) then
+      begin
+        T := LdClock;
+        BlockWrite(F, Buf^, SizeOf(TLdBuf));
+        Inc(LdIO, LdClock - T);
+      end;
+      LdTick(0, 1);
+    end;
+    if W then Close(F);
+  end;
+  LdCached := Ok;
+  LdCount := False;
+  Dispose(Buf);
+  LdT0 := LdClock;
+  {$IFDEF HARDWARE}
+  LdDraw := LdT0 - LdDraw;
+  {$ENDIF}
+END;
+
+PROCEDURE LdFinish(Hold : Boolean);
+{ the bar full; with Hold at least 4 s on screen, then 0.4 s fade out }
+VAR T, E : LongInt;
+BEGIN
+  LdTick(1, 1);
+  if Hold then
+  begin
+    {$IFDEF HARDWARE}
+    while LdClock - LdT0 < 2800 do LdTick(1, 1);
+    T := LdClock;
+    repeat
+      E := LdClock - T;
+      if E > 280 then E := 280;
+      LdBright := 100 - E * 100 DIV 280;
+      LdTick(1, 1);
+    until E >= 280;
+    {$ELSE}
+    for E := 1 to 140 do LdTick(1, 1);
+    if DoGame then
+    begin
+      LdShot('G_LOAD.PPM');
+      LdPalette(LdClk + 2800);  LdShot('G_LOAD2.PPM');
+    end;
+    for E := 10 downto 1 do
+    begin
+      LdBright := E * 10;  LdPalette(LdClk);  LdRedraw;
+    end;
+    {$ENDIF}
+  end;
+  LdBright := 0;
+  LdPalette(LdClock);
+  LdOn := False;
+  Move(LdStops, CegIsStop, SizeOf(LdStops));
+  CegBuildStops;
 END;
 
 PROCEDURE RenderLevel;
@@ -579,6 +1120,7 @@ BEGIN
     begin
       for X := 0 to CEG_SCR_W - 1 do
       begin
+        if (X AND 31) = 0 then LdTick(LongInt(K) * ROWS + Y, NCH * ROWS);
         GX := K * CEG_SCR_W + X;
         Lit[X] := 0;
         G := GTop[X];
@@ -647,11 +1189,12 @@ PROCEDURE GetLevel(Fresh : Boolean);
   always computed }
 VAR
   F : FILE;
-  K : Integer;
+  K, R : Integer;
   Res : Word;
   Ok : Boolean;
 BEGIN
   Ok := False;
+  LdWhat := 'loading the level';
   if not Fresh then
   begin
     Assign(F, 'HELICEG.LND');
@@ -663,8 +1206,14 @@ BEGIN
         Ok := True;
         for K := 0 to NCH - 1 do
         begin
-          BlockRead(F, Land[K]^, SizeOf(TBg), Res);
-          if Res <> SizeOf(TBg) then Ok := False;
+          R := 0;
+          while R < ROWS do                { 8 rows at a time, for the bar }
+          begin
+            BlockRead(F, Land[K]^[R], 8 * CEG_SCR_W, Res);
+            if Res <> 8 * CEG_SCR_W then Ok := False;
+            Inc(R, 8);
+            LdTick(LongInt(K) * ROWS + R, NCH * ROWS);
+          end;
         end;
       end;
       Close(F);
@@ -676,6 +1225,7 @@ BEGIN
   end
   else
   begin
+    LdWhat := 'building the level (first start)';
     RenderLevel;
     Assign(F, 'HELICEG.LND');
     {$I-} Rewrite(F, 1); {$I+}
@@ -1824,6 +2374,7 @@ CONST
   SC_ESC = $01;  SC_W = $11;  SC_A = $1E;  SC_S = $1F;  SC_D = $20;
   SC_F = $21;  SC_R = $13;  SC_T = $14;  SC_SPACE = $39;
   SC_M = $32;  SC_B = $30;  SC_P = $19;  SC_TAB = $0F;
+  SC_G = $22;
   PIT_DIV = 1704;                    { 1193182 / 1704 = 700.2 Hz }
   SC_UP = $48;  SC_LEFT = $4B;  SC_RIGHT = $4D;  SC_DOWN = $50;
 
@@ -1832,7 +2383,6 @@ VAR
   IdleT   : Integer;
   {$IFDEF HARDWARE}
   OldInt9, OldExit, OldInt8, OldExitT : Pointer;
-  TimerT  : LongInt;
   FlipT   : LongInt;                     { timer at the last picture }
   BiosAcc : Word;
   {$ELSE}
@@ -1957,6 +2507,7 @@ BEGIN
         'F': K := SC_F;
         'R': K := SC_R;
         'T': K := SC_T;
+        'G': K := SC_G;
         ' ': K := SC_SPACE;
         'M': K := SC_M;
         'B': K := SC_B;
@@ -1987,58 +2538,6 @@ END;
 { ===============================================================
   Status (split screen)
   =============================================================== }
-PROCEDURE Status(L1, L2 : STRING);
-{$IFDEF HARDWARE}
-CONST
-  Old1 : STRING = '';
-  Old2 : STRING = '';
-  PROCEDURE Txt(S : STRING; VAR Old : STRING; Y0 : Integer; Col : Byte);
-  VAR
-    C, Ry, Bt, Pl : Integer;
-    Bits : Byte;
-    N, O : Char;
-  BEGIN
-    for C := 1 to CEG_SCR_W DIV 8 do
-    begin
-      if C <= Length(S) then N := S[C] else N := ' ';
-      if C <= Length(Old) then O := Old[C] else O := ' ';
-      if N <> O then
-        for Pl := 0 to 3 do
-        begin
-          PortW[$3C4] := (1 SHL Pl) SHL 8 + $02;
-          for Ry := 0 to 7 do
-          begin
-            Bits := Mem[FontSeg : FontOfs + Ord(N) * 8 + Ry];
-            Bt := Pl;
-            while Bt < 8 do
-            begin
-              if (Bits AND ($80 SHR Bt)) <> 0 then
-                Mem[$A000 : (Y0 + Ry) * BPR + ((C - 1) * 8 + Bt) SHR 2] := Col
-              else
-                Mem[$A000 : (Y0 + Ry) * BPR + ((C - 1) * 8 + Bt) SHR 2] := 0;
-              Inc(Bt, 4);
-            end;
-          end;
-        end;
-    end;
-    Old := S;
-  END;
-{$ENDIF}
-BEGIN
-  {$IFDEF HARDWARE}
-  if Length(L1) > 40 then L1[0] := #40;
-  if Length(L2) > 40 then L2[0] := #40;
-  Txt(L1, Old1, 0, 15);
-  Txt(L2, Old2, 8, 7);
-  {$ELSE}
-  SetFillStyle(SolidFill, 0);
-  Bar(0, CEG_DRAW_H, CEG_SCR_W - 1, CEG_SCR_H - 1);
-  SetColor($FFFFFF);
-  OutTextXY(0, CEG_DRAW_H, L1);
-  SetColor($A8A8A8);
-  OutTextXY(0, CEG_DRAW_H + 8, L2);
-  {$ENDIF}
-END;
 
 FUNCTION Num(V : LongInt; W : Integer) : STRING;
 { V with leading zeros to W digits }
@@ -2065,7 +2564,7 @@ BEGIN
   begin
     if NHisc > 0 then T := Num(Hisc[0].Score, 6) else T := '000000';
     L1 := 'HELI RESCUE  CEG edition      HI ' + T;
-    L2 := 'Space start  Tab scores  T theme  Esc';
+    L2 := 'Space  Tab scores  T theme  G ' + Pad(GAM_NAME[CegGamMode], 5) + 'Esc';
   end
   else if State = GS_PLAY then
   begin
@@ -2809,10 +3308,12 @@ PROCEDURE Refresh;
   0.14 s on the 386, more than 9 pictures), then every sprite redrawn.
   The palette is black meanwhile, so the half-written window is never
   seen; start address and panning change in step with the retrace, as
-  in every picture.  LoadTheme brings the colours back. }
+  in every picture.  Then the colours fade in (StateKeys), in the test
+  modes at once. }
 VAR I : Integer;
 BEGIN
   ClearTexts;
+  FadeCur := 0;
   DimPal(0);
   FullLoad;
   {$IFDEF HARDWARE}
@@ -2822,6 +3323,8 @@ BEGIN
   SetPan;
   T0 := Ticks;  F0 := 0;                 { fps of the new screen only }
   {$ENDIF}
+  FadeTo := 100;
+  if TestMode then FadeCur := 100;
   LoadTheme;
   for I := 0 to MAX_SPR - 1 do
   begin
@@ -2909,6 +3412,7 @@ END;
 PROCEDURE EnterTitle(NewLevel : Boolean);
 BEGIN
   State := GS_TITLE;
+  TitleIdle := 0;
   if NewLevel then ResetLevel(1)
   else
   begin
@@ -2916,14 +3420,14 @@ BEGIN
     Refresh;
   end;
   TitleTexts;
-  MusicStart(1);
+  if not MusOn or (MusCur <> Tune[1]) then MusicStart(1);
   WaitKeysUp;
 END;
 
 PROCEDURE ResultTexts(Won : Boolean);
 VAR T, U : STRING;
 BEGIN
-  DimPal(40);
+  FadeTo := 40;                          { the scene dims behind the text }
   if Won then
   begin
     SetText(0, 16, 'MISSION COMPLETE', L_TG, 2);
@@ -2979,7 +3483,7 @@ VAR I : Integer;
 BEGIN
   State := GS_SCORES;
   Refresh;
-  DimPal(35);
+  FadeTo := 35;
   SetText(0, 2, 'HIGH SCORES', L_TY, 2);
   if NHisc = 0 then
     SetText(1, 70, 'No scores yet!', L_TW, 1)
@@ -2997,8 +3501,128 @@ BEGIN
   WaitKeysUp;
 END;
 
-PROCEDURE StateKeys;
+PROCEDURE Bot;
+{ flies for GameCheck: civilians first (land beside each), then back
+  to the helipad; with NoDamage off it waits above a gun instead }
+VAR I, T, TX, TY, D : Integer;
 BEGIN
+  KeyDown[SC_LEFT] := False;  KeyDown[SC_RIGHT] := False;
+  KeyDown[SC_UP] := False;  KeyDown[SC_DOWN] := False;  KeyDown[SC_SPACE] := False;
+  TY := 40;  TX := HXw;
+  if not NoDamage then
+  begin
+    { rank 2: hover in front of the first gun that is left }
+    T := -1;
+    for I := NGuns - 1 downto 0 do
+      if GunHP[I] > 0 then T := I;
+    if T >= 0 then TX := GunX[T] - 40;
+    TY := 60;
+  end
+  else if Aboard < NCivs then
+  begin
+    T := -1;  D := 32767;
+    for I := 0 to NCivs - 1 do
+    begin
+      if CivSt[I] = 1 then D := -1;                { someone is running: stay down }
+      if (CivSt[I] = 0) and (Abs(CivX[I] - HXw) < D) then
+      begin
+        D := Abs(CivX[I] - HXw);  T := I;
+      end;
+    end;
+    if D < 0 then TY := 200
+    else if T >= 0 then
+    begin
+      TX := CivX[T] + 3 + 20;
+      if TX > LW - 20 then TX := CivX[T] + 3 - 20;
+      if Abs(HXw - TX) <= 2 then TY := 200;          { land }
+    end;
+  end
+  else
+  begin
+    TX := HELIPAD_X;
+    if Abs(HXw - TX) <= 2 then TY := 200;
+  end;
+  if Grounded and (TY = 200) then Exit;             { wait on the ground }
+  if HXw < TX - 1 then KeyDown[SC_RIGHT] := True
+  else if HXw > TX + 1 then KeyDown[SC_LEFT] := True;
+  if HY < TY - 1 then KeyDown[SC_DOWN] := True
+  else if HY > TY + 1 then KeyDown[SC_UP] := True;
+  KeyDown[SC_SPACE] := (Tick MOD 20) = 0;
+END;
+
+CONST
+  DEMO_WAIT = 700;                       { pictures on the title: 20 s }
+  DEMO_LEN  = 6300;                      { logic steps: 90 s }
+
+PROCEDURE StartDemo;
+{ a game flown by Bot (it cannot be hit), on a new level }
+BEGIN
+  Demo := True;
+  NoDamage := True;
+  ResetLevel(1);
+  State := GS_PLAY;
+  Msg := 'DEMO - press any key';  MsgT := -1;
+  SetText(0, 4, 'DEMO', L_TY, 2);
+  TxBlink := 0;
+  StatusDirty := True;
+  WaitKeysUp;
+END;
+
+PROCEDURE EndDemo;
+BEGIN
+  Demo := False;
+  NoDamage := False;
+  KeyDown[SC_LEFT] := False;  KeyDown[SC_RIGHT] := False;
+  KeyDown[SC_UP] := False;  KeyDown[SC_DOWN] := False;  KeyDown[SC_SPACE] := False;
+  EnterTitle(True);
+END;
+
+PROCEDURE FadeStep;
+{ one step of a fade, once per picture }
+BEGIN
+  if FadeCur < FadeTo then
+  begin
+    Inc(FadeCur, 10);
+    if FadeCur > FadeTo then FadeCur := FadeTo;
+    DimPal(FadeCur);
+  end
+  else if FadeCur > FadeTo then
+  begin
+    Dec(FadeCur, 10);
+    if FadeCur < FadeTo then FadeCur := FadeTo;
+    DimPal(FadeCur);
+  end;
+END;
+
+PROCEDURE StateKeys;
+VAR K : Integer;
+  AnyKey : Boolean;
+BEGIN
+  FadeStep;
+  AnyKey := False;
+  for K := 1 to 127 do
+    if Pressed[K] then AnyKey := True;
+  { the demo: any key, or its time up, ends it; Bot flies }
+  if Demo then
+  begin
+    if AnyKey or (State <> GS_PLAY) or (Tick - EnterT > DEMO_LEN) then
+    begin
+      FillChar(Pressed, SizeOf(Pressed), False);
+      EndDemo;
+    end
+    else Bot;
+    Exit;
+  end;
+  if State = GS_TITLE then
+  begin
+    Inc(TitleIdle);
+    if AnyKey then TitleIdle := 0
+    else if (TitleIdle > DEMO_WAIT) and not TestMode then
+    begin
+      StartDemo;
+      Exit;
+    end;
+  end;
   { keys of every state; Space and Esc only count after a short
     pause on a new screen }
   Ready := Tick - EnterT > 35;
@@ -3047,6 +3671,17 @@ BEGIN
     end;
     if Hit(SC_P) then Paused := not Paused;
   end;
+  if Hit(SC_G) then
+  begin
+    { brightness correction for the card's bright output: off, mild,
+      full; only the DAC values change, no pixel }
+    CegSetGamma((CegGamMode + 1) MOD 3);
+    if State = GS_PLAY then
+    begin
+      Msg := 'brightness ' + GAM_NAME[CegGamMode];  MsgT := 140;
+    end;
+    StatusDirty := True;
+  end;
   if ((State = GS_PLAY) or (State = GS_TITLE)) and Hit(SC_T) then
   begin
     Theme := (Theme + 1) MOD N_THEMES;
@@ -3057,6 +3692,12 @@ END;
 PROCEDURE CheckEnd;
 BEGIN
   { end of a game }
+  if Demo then
+  begin
+    if (Aboard = NCivs) and (AutoSpeed < 0) and Grounded and
+       (Abs(HXw - HELIPAD_X) < 24) then EndDemo;
+    Exit;
+  end;
   if (State = GS_PLAY) and not TestMode then
   begin
     if Dead and (DeadT > 70) then EnterResult(False)
@@ -3260,54 +3901,6 @@ BEGIN
 END;
 {$ENDIF}
 
-PROCEDURE Bot;
-{ flies for GameCheck: civilians first (land beside each), then back
-  to the helipad; with NoDamage off it waits above a gun instead }
-VAR I, T, TX, TY, D : Integer;
-BEGIN
-  KeyDown[SC_LEFT] := False;  KeyDown[SC_RIGHT] := False;
-  KeyDown[SC_UP] := False;  KeyDown[SC_DOWN] := False;  KeyDown[SC_SPACE] := False;
-  TY := 40;  TX := HXw;
-  if not NoDamage then
-  begin
-    { rank 2: hover in front of the first gun that is left }
-    T := -1;
-    for I := NGuns - 1 downto 0 do
-      if GunHP[I] > 0 then T := I;
-    if T >= 0 then TX := GunX[T] - 40;
-    TY := 60;
-  end
-  else if Aboard < NCivs then
-  begin
-    T := -1;  D := 32767;
-    for I := 0 to NCivs - 1 do
-    begin
-      if CivSt[I] = 1 then D := -1;                { someone is running: stay down }
-      if (CivSt[I] = 0) and (Abs(CivX[I] - HXw) < D) then
-      begin
-        D := Abs(CivX[I] - HXw);  T := I;
-      end;
-    end;
-    if D < 0 then TY := 200
-    else if T >= 0 then
-    begin
-      TX := CivX[T] + 3 + 20;
-      if TX > LW - 20 then TX := CivX[T] + 3 - 20;
-      if Abs(HXw - TX) <= 2 then TY := 200;          { land }
-    end;
-  end
-  else
-  begin
-    TX := HELIPAD_X;
-    if Abs(HXw - TX) <= 2 then TY := 200;
-  end;
-  if Grounded and (TY = 200) then Exit;             { wait on the ground }
-  if HXw < TX - 1 then KeyDown[SC_RIGHT] := True
-  else if HXw > TX + 1 then KeyDown[SC_LEFT] := True;
-  if HY < TY - 1 then KeyDown[SC_DOWN] := True
-  else if HY > TY + 1 then KeyDown[SC_UP] := True;
-  KeyDown[SC_SPACE] := (Tick MOD 20) = 0;
-END;
 
 {$IFDEF FRONTLINUX}
 PROCEDURE ShotPPM(Name : STRING);
@@ -3369,7 +3962,14 @@ BEGIN
     Inc(N);  Inc(PhN);
     FillChar(Pressed, SizeOf(Pressed), False);
     case Ph of
-      0: if PhN = 80 then begin Pressed[SC_TAB] := True; Ph := 1; PhN := 0; end;
+      0: begin
+           { key G three times: every brightness, back to the start }
+           if (PhN = 20) or (PhN = 30) or (PhN = 40) then Pressed[SC_G] := True;
+           if (PhN = 21) or (PhN = 31) or (PhN = 41) then
+             WriteLn(GF, 'brightness ', GAM_NAME[CegGamMode], ': 42 -> ', CegGam[42],
+                     ', 100 -> ', CegGam[100], ', 255 -> ', CegGam[255]);
+           if PhN = 80 then begin Pressed[SC_TAB] := True; Ph := 1; PhN := 0; end;
+         end;
       1: if PhN = 120 then begin Pressed[SC_SPACE] := True; Ph := 2; PhN := 0; end;
       2: if PhN = 60 then begin Pressed[SC_SPACE] := True; Ph := 3; PhN := 0; end;
       3: begin
@@ -3395,6 +3995,19 @@ BEGIN
          end;
       6: if PhN = 120 then begin Pressed[SC_SPACE] := True; Ph := 7; PhN := 0; end;
       7: if PhN = 60 then Ph := 8;
+      8: if Demo then
+         begin
+           WriteLn(GF, 'demo started after ', PhN, ' pictures on the title');
+           Ph := 9;  PhN := 0;
+         end
+         else if PhN > 2000 then Ph := 11;
+      9: if PhN = 400 then begin Pressed[SC_SPACE] := True; Ph := 10; PhN := 0; end;
+     10: if (State = GS_TITLE) and not Demo then
+         begin
+           WriteLn(GF, 'demo ended by a key, back on the title');
+           Ph := 11;
+         end
+         else if PhN > 100 then Ph := 11;
     end;
     if (Ph <> 3) and (Ph <> 5) then
     begin
@@ -3432,12 +4045,18 @@ BEGIN
     if (Ph = 3) and (PhN = 300) then ShotPPM('G_PLAY.PPM');
     if (Ph = 0) and (PhN = 70) then ShotPPM('G_TITLE.PPM');
     if (Ph = 5) and (PhN = 150) then ShotPPM('G_RANK2.PPM');
+    if (Ph = 9) and (PhN = 300) then ShotPPM('G_DEMO.PPM');
     {$ENDIF}
-  until (Ph = 8) or (N > 30000);
+  until (Ph = 11) or (N > 30000);
   {$IFDEF HARDWARE}
   WriteLn(GF, 'timer ticks per picture (20 = 35 fps), pictures 2 to 120 of the game:');
   for K := 2 to 120 do Write(GF, TPic[K], ' ');
   WriteLn(GF);
+  {$ENDIF}
+  {$IFDEF HARDWARE}
+  if LdCached then WriteLn(GF, 'loading screen read from HELICEG.LDS in ', LdDraw / 700.2 : 0 : 2, ' s')
+  else WriteLn(GF, 'loading screen encoded in ', LdDraw / 700.2 : 0 : 2, ' s');
+  WriteLn(GF, '  of it on disk ', LdIO / 700.2 : 0 : 2, ' s, ', LdPalN, ' colour updates ', LdPalT / 700.2 : 0 : 2, ' s');
   {$ENDIF}
   WriteLn(GF, 'sound: FM chip ', HasOpl, ', tunes ', NTunes, ', music writes ', NMusW,
           ', Sound Blaster ', HasSb, ' (', SbFrom, ' A', SbBase, ' I', SbIrq, ' D', SbDma, '), effects ', NSfx,
@@ -3629,8 +4248,23 @@ BEGIN
 {$ENDIF}
 
   CegRastInit;
+  LdCount := False;
+  { the brightness chosen last time (key G), before the first colour;
+    mild unless chosen otherwise }
+  GamF := 1;
+  Assign(GamT, GAM_FILE);
+  {$I-} Reset(GamT); {$I+}
+  if IOResult = 0 then
+  begin
+    {$I-} ReadLn(GamT, GamF); {$I+}
+    if (IOResult <> 0) or (GamF < 0) or (GamF > 2) then GamF := 1;
+    Close(GamT);
+  end;
+  CegSetGamma(GamF);
   SetCegMode(CEG_D + EDP_ON);
   Theme := 0;
+  FadeCur := 0;  FadeTo := 100;
+  Demo := False;  TitleIdle := 0;
   LoadTheme;
   BuildImages;
   FpsStr := '--';
@@ -3660,8 +4294,10 @@ BEGIN
   DoAuto := TestMode;
   State := GS_PLAY;
   LoadHisc;
-  Status('HELICEG: building the level (first start only)...', '');
+  LdStart;
   GetLevel(Fresh);
+  LdFinish(not TestMode);
+  FadeCur := 0;
   ResetLevel(1);
   if not TestMode then EnterTitle(False);
   ShowStatus;
@@ -3732,6 +4368,7 @@ BEGIN
   LastT := TimerT;
   asm sti end;
   TX0 := Ticks;
+  TT0 := LastT;
   {$ENDIF}
   repeat
     {$IFDEF HARDWARE}
@@ -3774,11 +4411,21 @@ BEGIN
     Assign(FT, 'HELICEG.FPS');
     Rewrite(FT);
     WriteLn(FT, 'HELICEG p3 main loop: ', NFrames, ' pictures, ', NSteps, ' logic steps, ',
-            (Ticks - TX0) / 18.2065 : 0 : 1, ' s, timer ', TimerT / 700.2 : 0 : 1, ' s');
+            (Ticks - TX0) / 18.2065 : 0 : 1, ' s, timer ', (TimerT - TT0) / 700.2 : 0 : 1, ' s');
     Close(FT);
   end;
   {$ENDIF}
 
+  if (CegGamMode <> GamF) and not TestMode then
+  begin
+    Assign(GamT, GAM_FILE);
+    {$I-} Rewrite(GamT); {$I+}
+    if IOResult = 0 then
+    begin
+      WriteLn(GamT, CegGamMode);
+      Close(GamT);
+    end;
+  end;
   SetCegMode(NO_CEG);
   {$IFDEF HARDWARE}
   SetVideoMode($03);

@@ -438,7 +438,7 @@ frame shows two solids of the new pair) and the helicopter row by row.
 
 ---
 
-### HELICEG — porting heli-rescue (phases 1 to 4)
+### HELICEG — porting heli-rescue (phases 1 to 5)
 
 `HELICEG.PAS` (GPL v2) ports the author's game
 [heli-rescue](https://github.com/hastho/heli-rescue) to the 386 with CEG.
@@ -509,6 +509,26 @@ Blocking interrupts for that millisecond removes most of them; a few remain
 now and then.  A plain 256-colour game has no such window to hit: CEG's
 anti-aliasing is paid for with timing that every other part of the program
 (sound, keyboard, disk) has to respect.
+
+Phase 5 is the polish.  A loading screen (title, helicopter, progress bar) is
+one CEG picture that moves by palette changes alone: the sky cycles through
+its colours, a glint runs down the title, and the rotor disc is encoded by
+the angle around the hub on 40 palette entries, so two dark blades with a
+trail turn through them while CEG blends between neighbouring entries.  The
+picture is encoded once (19 s on the 386) and cached in `HELICEG.LDS`; from
+there it is drawn in 0.8 s.  The first version computed its ~130 colours in
+floating point: 18 ms per update on the 3C87, 50 times a second, so loading
+took 3.8 s.  In 16-bit integers it is 7 ms (TP's LongInt division is a slow
+runtime call, so 32-bit integers were slower still).  Screens fade in and
+out, and 20 s on the title start a demo flown by the autopilot.
+
+The 386 also showed that the card displays palette values far brighter than
+a plain VGA, on the CRT as in the captures: about
+1.22 × 255 × (v/255)^(1/2.2).  `CEGRASTR.INC` now passes every hardware
+palette write through a table (`CegSetGamma`, unchanged by default, so the
+other demos are not affected).  In HELICEG key `G` switches between off,
+mild (the default) and full, kept in `HELICEG.GAM`; full matches the preview
+colours within a few levels but loses detail in dark gradients.
 
 ## Building for DOS with Turbo Pascal 5.5 / 6.0
 

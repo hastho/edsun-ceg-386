@@ -55,8 +55,17 @@ guess (Mode D model) -- only the real screen answers the questions.
 A phone photo of pages 1 and 2 helps if the capture device does not
 handle 800x600.
 
-HELICEG (heli-rescue port, phase 4, Mode 15, Mode X 320x200)
+HELICEG (heli-rescue port, phase 5, Mode 15, Mode X 320x200)
 ------------------------------------------------------------
+Loading screen: a CEG picture animated by palette alone (sky colours,
+a glint on the title, the rotor turning); encoded once, then kept in
+HELICEG.LDS.  Screens fade in and out.  20 s on the title without a
+key start a demo game (any key ends it).
+Brightness: the card shows palette values far brighter than a plain
+VGA (about 1.22 x 255 x (v/255)^(1/2.2)).  Key G switches the
+correction, on the title and in the game: mild (the default), full
+(punchy colours), off (for a worn, dim CRT).  The choice is kept in
+HELICEG.GAM.
 Sound: HELI1.OPL and HELI2.OPL (made on Linux by MKOPL.PY from the
 VGZ tunes) play on the Sound Blaster's YM3812; effects through the
 Sound Blaster DSP (BLASTER variable).  Arg Q: no sound.
@@ -66,13 +75,13 @@ to civilians to pick them up, destroy guns with bullets (fan of
 helipad.  3 hit points, 5 bombs, score, New Game+ ranks, top ten in
 HELICEG.HI.  35 fps; the game logic runs at 70 steps per second
 from a 700 Hz timer.
-Title: Space start, Tab high scores, T theme, Esc quit.
+Title: Space start, Tab high scores, T theme, G brightness, Esc quit.
 Game: arrows or W A S D fly, Space fire, M or B bomb, T theme,
-F left-edge fix, P pause, Esc back to the title.
+F left-edge fix, P pause, G brightness, Esc back to the title.
 Args: G scripted session (HELICEG.GCK), V verify (HELICEG.VRM),
 B benchmark (HELICEG.BEN), X main loop test (HELICEG.FPS),
-R re-render the level.
-Build: in GO.BAT (needs CEGF8.INC, HELISND.INC).  Run: CAPHC4.BAT.  The first
+R re-render the level and the loading screen.
+Build: in GO.BAT (needs CEGF8.INC, HELISND.INC, CEGRASTR.INC).  Run: CAPHC7.BAT.  The first
 start computes the level (1 to 2 minutes) and saves it to
 HELICEG.LND.
 

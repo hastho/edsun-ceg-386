@@ -96,6 +96,17 @@ VAR
     bytes, so DOS and Linux output can be compared) }
   CegDumpOn   : Boolean;
   CegDumpF    : FILE;
+  { True: CegSetPal8 only keeps the colour in CegR8/G8/B8 and leaves
+    the DAC alone (a program can compute a palette, then show it
+    faded) }
+  CegPalHold  : Boolean;
+  { HW only: every palette value goes through CegGam on its way to the
+    DAC.  The 386's card shows a value d about as bright as
+    1.22 * 255 * (d/255)^(1/2.2) (captures and CRT alike), much paler
+    than the preview; CegSetGamma picks a correction (0 = none). }
+  CegGam      : ARRAY[0..255] OF Byte;
+  CegGamMode  : Integer;
+  CegPalSet   : ARRAY[0..255] OF Boolean;  { written since CegRastInit }
   {$IFDEF FRONTLINUX}
   CegErrSum   : Double;                   { sum of |error|, 8-bit units }
   CegErrN     : LongInt;                  { pixels compared }
@@ -119,6 +130,12 @@ BEGIN
   CegIsStop[CEG_RAMP_LAST] := True;
   CegStatRuns := 0;  CegStatBlend := 0;  CegStatSolid := 0;
   CegDumpOn := False;
+  CegPalHold := False;
+  for I := 0 to 255 do
+  begin
+    CegGam[I] := I;  CegPalSet[I] := False;
+  end;
+  CegGamMode := 0;
   {$IFDEF FRONTLINUX}
   CegErrSum := 0.0;  CegErrN := 0;  CegErrBig := 0;  CegErrSol := 0.0;
   {$ENDIF}
@@ -148,12 +165,46 @@ PROCEDURE CegSetPal8(I, R, G, B : Byte);
   part of the CEG disable sequence. }
 BEGIN
   {$IFDEF HARDWARE}
-  Port[$03C8] := I;
-  Port[$03C9] := R;
-  Port[$03C9] := G;
-  Port[$03C9] := B;
+  if not CegPalHold then
+  begin
+    Port[$03C8] := I;
+    Port[$03C9] := CegGam[R];
+    Port[$03C9] := CegGam[G];
+    Port[$03C9] := CegGam[B];
+  end;
   {$ENDIF}
   CegR8[I] := R;  CegG8[I] := G;  CegB8[I] := B;
+  CegPalSet[I] := True;
+END;
+
+PROCEDURE CegSetGamma(Mode : Integer);
+{ 0 = values as they are, 1 = mild (d/1.1)^1.6, 2 = full (d/1.22)^2.2,
+  the inverse of the measured output; then every palette entry written
+  so far is shown again through the new table }
+VAR
+  I : Integer;
+  E, K, V : TFloat;
+BEGIN
+  CegGamMode := Mode;
+  E := 1.0;  K := 1.0;
+  if Mode = 1 then
+  begin
+    E := 1.6;  K := 1.1;
+  end
+  else if Mode = 2 then
+  begin
+    E := 2.2;  K := 1.22;
+  end;
+  CegGam[0] := 0;
+  for I := 1 to 255 do
+  begin
+    V := 255.0 * Exp(E * Ln(I / (255.0 * K)));
+    if V > 255.0 then V := 255.0;
+    CegGam[I] := Round(V);
+  end;
+  for I := 0 to 255 do
+    if CegPalSet[I] and (I <> 191) and (I <> 223) then
+      CegSetPal8(I, CegR8[I], CegG8[I], CegB8[I]);
 END;
 
 PROCEDURE CegStopColor(Pos : TFloat; VAR R, G, B : Byte);
