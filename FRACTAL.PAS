@@ -12,10 +12,11 @@
   streaks.  Colour mapping is now logarithmic in the iteration
   count, so the whole ramp is used instead of mostly blue.
 
-  Why mode 13h: the ADV7146 has 256KB VRAM.  640x480x256 needs
-  307KB, 800x600x256 needs 480KB -- neither fits.  Mode 13h needs
-  only 64KB and gives the full 256-entry palette the chip's Mode D
-  792,096-colour blend table lives in.
+  Why mode 13h: the card's 512KB VRAM would hold 640x480x256
+  (307KB) or 800x600x256 (480KB), but those framebuffers exceed the
+  64KB window and need WD90C00 bank switching.  Mode 13h is one flat
+  64KB segment and gives the full 256-entry palette the chip's
+  Mode D 792,096-colour blend table lives in.
 
   Mode D (Kalwa, c't 11/91 Kasten 5/6):
     Codes 0-190 and 224-255 = solid palette colours.

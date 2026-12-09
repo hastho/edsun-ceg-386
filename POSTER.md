@@ -51,12 +51,12 @@ workstation graphics card: **$600 to $4,000** (PC Magazine, February 12, 1991).
 | Maths coprocessor | IIT 3C87-25 — 387-compatible + proprietary extensions |
 | VGA controller | Western Digital WD90C00-JK — Paradise SVGA |
 | **CEG RAM-DAC** | **Analog Devices ADV7146KN50** |
-| Video RAM | 256 KB |
+| Video RAM | 512 KB |
 | Display | Analogue VGA — 640×480 or 800×600 |
 
 The WD90C00 is Western Digital's first SVGA chip. It supports 800×600 in 16 colours
 via a proprietary BIOS call — no VESA driver needed, and the 240 KB framebuffer fits
-within the card's 256 KB. The Mystify screensaver runs at this resolution.
+within the card's 512 KB. The Mystify screensaver runs at this resolution.
 
 The IIT 3C87 coprocessor adds 24 floating-point registers in three independently
 addressable banks (the Intel 387 has eight). The Mystify demo uses a proprietary

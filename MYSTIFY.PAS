@@ -84,7 +84,7 @@
              documented).  Mode $58 is its native 800x600/16-colour
              mode, set via INT 10h AH=0 AL=$58.  No VESA TSR needed.
              240KB of VRAM used (4 planes x 100 bytes/row x 600 rows),
-             fits within the card's 256KB -- no bank switching needed.
+             fits within the card's 512KB -- no bank switching needed.
              Pixel writes use the same VGA Set/Reset mechanism as
              640x480; only the row stride changes from 80 to 100.
   Hardware : ECS 386A  --  Intel 386DX-25  --  IIT 3C87-25
@@ -645,7 +645,7 @@ BEGIN
     Set via INT 10h AH=0 AL=$58 -- no VESA TSR required.
     The WD90C00 is an SVGA chip with native 800x600 support.
     No bank switching needed: 4 planes x 100 bytes/row x 600 rows
-    = 240KB, fits within the card's 256KB VRAM.
+    = 240KB, fits within the card's 512KB VRAM.
     BGI is NOT used for this mode (EGAVGA.BGI tops out at 640x480).
     All pixel writes go through VgaPixel (direct VRAM + GC registers). }
   SetVideoMode($58);   { WD90C00 native 800x600 16-colour mode }

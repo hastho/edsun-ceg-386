@@ -45,7 +45,7 @@ The hardware on which this demo suite has been validated:
 | FPU | IIT 3C87-25 | 387-compatible + proprietary extensions (see below) |
 | VGA controller | Western Digital WD90C00-JK | Paradise SVGA; native 800×600 support (modes $58/$5C) |
 | CEG RAM-DAC | Analog Devices ADV7146KN50 | K=PLCC-44, N=commercial temp, 50=50 MHz pixel clock |
-| Video RAM | 256 KB DRAM | Sufficient for 800×600×16 (240 KB); not for 800×600×256 (480 KB) |
+| Video RAM | 512 KB DRAM | Enough for 800×600×16 (240 KB) and for 800×600×256 (480 KB) |
 | BGI driver | `EGAVGA.BGI` | Covers modes up to 640×480; 800×600 accessed via direct BIOS |
 
 ### WD90C00 SVGA controller
@@ -56,8 +56,8 @@ modes beyond 640×480 via proprietary INT 10h mode numbers:
 
 | Mode | Resolution | Colours | VRAM needed | Notes |
 |---|---|---|---|---|
-| $58 | 800×600 | 16 (planar) | 240 KB | **Works on this card** — fits 256 KB |
-| $5C | 800×600 | 256 | 480 KB | Requires 512 KB — not available on this card |
+| $58 | 800×600 | 16 (planar) | 240 KB | **Works on this card** |
+| $5C | 800×600 | 256 | 480 KB | Fits the card's 512 KB; needs bank switching, not used or tested yet |
 | $5D | 1024×768 | 16 | 192 KB | Requires 55+ MHz dot clock — exceeds ADV7146KN50 |
 
 Mode `$58` is set via `INT 10h AH=0, AL=$58` — no VESA TSR required.  
@@ -593,8 +593,9 @@ Modes used by these demos on the WD90C00 hardware:
 | VGA 256 | 13h | 320×200 | 256 | A, B, D, EDP | BIOS direct |
 | WD90C00 SVGA | 58h | 800×600 | 16 | C | BIOS `INT 10h AL=$58` |
 
-Note: 800×600×256 (mode `$5C`) requires 480 KB VRAM and is not available on
-this card's 256 KB configuration.
+Note: 800×600×256 (mode `$5C`) needs 480 KB VRAM, which fits the card's 512 KB,
+but the framebuffer is larger than the 64 KB window, so it needs WD90C00 bank
+switching. No demo uses it yet and it has not been tried on the hardware.
 
 ---
 
