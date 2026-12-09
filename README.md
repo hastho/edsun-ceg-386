@@ -43,9 +43,9 @@ The hardware on which this demo suite has been validated:
 | Mainboard | ECS 386A | CS8230 chipset, no cache, 5× ISA 16-bit |
 | CPU | Intel 386DX-25 MHz | No internal cache; DRAM ~1–2 wait states |
 | FPU | IIT 3C87-25 | 387-compatible + proprietary extensions (see below) |
-| VGA controller | Western Digital WD90C00-JK | Paradise SVGA; native 800×600 support (modes $58/$5C) |
+| VGA controller | Western Digital WD90C00-JK | Paradise SVGA; native 800×600×16 (mode $58) and 640×480×256 (mode $5F) |
 | CEG RAM-DAC | Analog Devices ADV7146KN50 | K=PLCC-44, N=commercial temp, 50=50 MHz pixel clock |
-| Video RAM | 512 KB DRAM | Enough for 800×600×16 (240 KB) and for 800×600×256 (480 KB) |
+| Video RAM | 512 KB DRAM | Enough for 800×600×16 (240 KB) and 640×480×256 (300 KB); 800×600×256 would fit but the chip cannot display it (see below) |
 | BGI driver | `EGAVGA.BGI` | Covers modes up to 640×480; 800×600 accessed via direct BIOS |
 
 ### WD90C00 SVGA controller
@@ -57,7 +57,8 @@ modes beyond 640×480 via proprietary INT 10h mode numbers:
 | Mode | Resolution | Colours | VRAM needed | Notes |
 |---|---|---|---|---|
 | $58 | 800×600 | 16 (planar) | 240 KB | **Works on this card** |
-| $5C | 800×600 | 256 | 480 KB | Fits the card's 512 KB; needs bank switching, not used or tested yet |
+| $5C | 1024×768 interlaced | 2/4 | — | On this BIOS not 800×600×256 (that is $5C on the WD90C11/3x only) |
+| $5F | 640×480 | 256 | 300 KB | Works (25 MHz); bank switched, used by FRAC640 |
 | $5D | 1024×768 | 16 | 192 KB | Requires 55+ MHz dot clock — exceeds ADV7146KN50 |
 
 Mode `$58` is set via `INT 10h AH=0, AL=$58` — no VESA TSR required.  
@@ -228,11 +229,14 @@ without any surviving copy of the original Panacea DLD to reference.
 | `CEGDEMO.PAS` | Info hub & launcher: 800×600 info screen + live CEG demos + menu |
 | `ACADCEG.PAS` | AutoCAD R10-style CAD demo: shaft support bracket, `A` toggles CEG |
 | `MYSTIFY.PAS` | Bouncing-line screensaver with left=aliased / right=CEG split |
-| `FRACTAL.PAS` | Mandelbrot set + raytraced spheres: CEG image colour-transition demo |
+| `FRACTAL.PAS` | Mandelbrot set + raytraced spheres: CEG image colour-transition demo; FRAC640 = the 640×480×256 build |
 | `COPPER.PAS` | Amiga-style copper sky: per-row DPL palette reload, moving bars behind AA balls |
 | `WALKER.PAS` | Adventure-style scene: walking sprite over a CEG background with local run repair |
 | `SCROLLT.PAS` | Mode X hardware scroll test: pre-encoded landscape, left-edge fix, split-screen status |
 | `HELIT.PAS` | Helicopter sprite over the hardware-scrolled CEG landscape (heli-rescue groundwork) |
+| `CEGTX640.PAS` | Hinted anti-aliased text at 640×480×256: 16 colours, any pair per word, 32-step Mode D blends |
+| `MKGLYPH.PY` | Pre-renders hinted grey glyphs with FreeType into `CEGGLYPH.FNT` |
+| `SVGADIAG.PAS` | DOS: register dump + test grid for a video mode, register overrides (WD90C00 diagnosis) |
 
 ---
 
@@ -350,10 +354,57 @@ With a dense 8-bit ramp the blends refine an already smooth picture: the
 visible gain over the old version comes mostly from the corrected encoder and
 the 8-bit palette, which a plain VGA DAC cannot store (6-bit).
 
-**Command line:** `FRACTAL [A|I|D] [span]`, `RAYDEMO [span] [D]`.  `D` writes
+**FRAC640** is FRACTAL at 640×480×256 (mode `$5F`, see below), built from the
+same source with `CEG_SVGA` defined: `make FRAC640`, or on DOS
+`tpc /DCEG_SVGA FRACTAL.PAS` followed by `ren FRACTAL.EXE FRAC640.EXE`. It
+computes 5 times as many pixels as FRACTAL. Option `P` selects CEG mode 14
+(pixel replication compensation) instead of 15, in case the card sends each
+pixel to the DAC twice in this mode.
+
+**Command line:** `FRACTAL [A|I|D|P] [span]`, `RAYDEMO [span] [D]`.  `D` writes
 the encoded rows to `FRACTAL.VRM` / `RAYDEMO.VRM` and quits; `span` sets the
 maximum P–Q distance (default 2).  FRACTAL keys: `+`/`-` zoom, `4 6 8 2` pan,
 `A` VRAM audit, `I` ramp strip, `M`/`R` redraw, `Esc` quit.
+
+### CEGTX640 — hinted anti-aliased text, 16 colours, 640×480
+
+`CEGTX640.PAS` shows text in the 16 VGA colours (palette 0–15, written with
+8-bit values while CEG is on) at 640×480×256, in mode `$5F` with the same bank
+switching as FRAC640. Any colour can be text on any colour as background, and
+the pair can change from word to word; each glyph edge blends between exactly
+its pair in 32 steps.
+
+**Glyphs.** `MKGLYPH.PY` has FreeType render DejaVu Sans and Sans Mono with the
+fonts' own TrueType bytecode hinting, run by the classic v35 interpreter (x and
+y, as a renderer of the time would), into `CEGGLYPH.FNT`. The font's `gasp`
+table decides per size whether glyphs are grid-fitted and grey (DejaVu: grey
+without hinting up to 8 px, grid-fitted grey above). The hints put stems on
+whole pixels, so blend tones appear only where an outline really crosses a
+pixel. Coverage is stored as 0–32, one step per blend code. Variants for
+comparison (`H`): hinted per `gasp`, unhinted, and hinted black-and-white.
+
+**Encoding.** Every run of covered pixels on a scanline gets two set-up pixels
+in front of it, `[BG][FG]`. Under the measured Mode D rules both show the
+background: `[BG]` follows a solid and shows itself, `[FG]` is followed by a code
+and shows the previous output. They set A = BG and B = FG, so coverage k/32 is
+code 224 − k (k = 32 gives code 192, pure FG; an empty pixel inside a run gives
+223, 1/32 FG). Empty pixels outside runs are plain BG solids. A run continues
+over single empty pixels; two end it and become the next run's set-up, so the
+colour pair can change at every word space. The preview simulates the chip per
+scanline and compares every pixel with the intended blend: mean error 0.07 (8-bit
+units) over all pages and variants. Only pixels where two differently coloured
+glyphs come within one pixel of each other keep the earlier pair.
+
+`G` switches the blend from the DAC's voltage mixing to linear light (the share
+that gives the luminance of a linear-light blend, display gamma 2.2).
+
+**Pages:** 1 sizes 8–32 px with a paragraph, 2 all 16 colours on four
+backgrounds plus a syntax-coloured listing and highlight boxes, 3 an 11 px word
+4× and 1:1 in each variant.
+
+**Command line:** `CEGTX640 [1-3] [H0|H1|H2] [G] [X]`. `X` renders every page
+and variant and quits: on DOS it prints the render times (`CEGTX640 X > T.TXT`),
+in the preview the encoder check. Copy `CEGGLYPH.FNT` next to `CEGTX640.EXE`.
 
 ### COPPER and WALKER — showcase scenes
 
@@ -592,10 +643,25 @@ Modes used by these demos on the WD90C00 hardware:
 | VGA hi | 12h | 640×480 | 16 | C | BGI `VGAHi` |
 | VGA 256 | 13h | 320×200 | 256 | A, B, D, EDP | BIOS direct |
 | WD90C00 SVGA | 58h | 800×600 | 16 | C | BIOS `INT 10h AL=$58` |
+| WD90C00 SVGA | 5Fh | 640×480 | 256 | D | BIOS `INT 10h AL=$5F`, bank switched |
 
-Note: 800×600×256 (mode `$5C`) needs 480 KB VRAM, which fits the card's 512 KB,
-but the framebuffer is larger than the 64 KB window, so it needs WD90C00 bank
-switching. No demo uses it yet and it has not been tried on the hardware.
+**800×600×256 does not work on this card.** The BIOS has no such mode: its mode
+`$5C` sets 1024×768 interlaced with 2 or 4 colours (`$5C` = 800×600×256 is a
+WD90C11/3x mode). A hand-built mode (`SVGA800.INC`: BIOS mode `$5F`, then mode
+`$58`'s 36 MHz clock and 800×600 timing and an 800-byte line) gives a picture
+with the right geometry, but on every line the pixels around one fixed horizontal
+position are doubled and the rest of the line is shifted right. This is visible on
+the CRT, not only in the capture. Mode `$5F`'s own register set with only the
+clock raised shows the same fault at 36 MHz and at 28.3 MHz. Only 25 MHz is clean:
+in 256 colours the WD90C00 cannot read one byte per pixel from video memory any
+faster. `SVGADIAG` (register dump, test grid, register overrides such as
+`SVGADIAG 800 C2E=02`) records the experiments.
+
+The 300 KB frame of mode `$5F` is larger than the 64 KB window at A000h.
+`CegVramOfs` in `CEGRASTR.INC` sets the WD90C00 bank register PR0A (GC index
+`$09`, 4 KB steps, unlocked by writing `$05` to PR5 at GC index `$0F`) once per
+row: the row then starts within the first 4 KB of the window and never reaches
+its end. FRAC640 uses it.
 
 ---
 

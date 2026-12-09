@@ -12,11 +12,18 @@
   streaks.  Colour mapping is now logarithmic in the iteration
   count, so the whole ramp is used instead of mostly blue.
 
-  Why mode 13h: the card's 512KB VRAM would hold 640x480x256
-  (307KB) or 800x600x256 (480KB), but those framebuffers exceed the
-  64KB window and need WD90C00 bank switching.  Mode 13h is one flat
-  64KB segment and gives the full 256-entry palette the chip's
-  Mode D 792,096-colour blend table lives in.
+  Screen: mode 13h (320x200, one flat 64KB segment).  Compiled with
+  CEG_SVGA defined it becomes FRAC640: 640x480x256 in WD90C00 BIOS
+  mode $5F (300KB of the card's 512KB), written row by row through
+  the bank register PR0A (CegVramOfs in CEGRASTR.INC).  Both give
+  the full 256-entry palette the chip's Mode D 792,096-colour blend
+  table lives in.  A full 640x480 render computes 5 times as many
+  pixels.  Build:
+    TP 6.0:  tpc /DCEG_SVGA FRACTAL.PAS, then ren FRACTAL.EXE FRAC640.EXE
+             (TP does not allow a program to end in an include file,
+             so there is no FRAC640.PAS wrapper)
+    FPC:     make FRAC640  (fpc -dCEG_SVGA -oFRAC640 FRACTAL.PAS)
+  (800x600x256 does not work on this card: see CEGRASTR.INC.)
 
   Mode D (Kalwa, c't 11/91 Kasten 5/6):
     Codes 0-190 and 224-255 = solid palette colours.
@@ -46,9 +53,11 @@
               oracle) + run / blend-pixel counts
   ESC         quit
 
-  Command line: FRACTAL [A | I | D] [span]
+  Command line: FRACTAL [A | I | D | P] [span]
     A, I  run the oracle once after the first render
     D     write the encoded draw rows to FRACTAL.VRM and quit
+    P     CEG mode 14 (pixel replication compensation) instead of
+          15, in case the card sends each pixel to the DAC twice
     span  max palette entries per blend run (2..32)
 
   Hardware : ECS 386A + Intel 386DX-25 + IIT 3C87-25
@@ -91,7 +100,10 @@ USES
 CONST
   SCR_W  = CEG_SCR_W;
   SCR_H  = CEG_SCR_H;
-  DRAW_H = CEG_DRAW_H;   { 184 renderable rows }
+  DRAW_H = CEG_DRAW_H;   { 184 / 584 renderable rows }
+  { initial zoom: the whole set fits the width }
+  ZOOM0  = 120.0 * CEG_SCR_W / 320;
+  ZOOMMIN = 20.0 * CEG_SCR_W / 320;
   {$IFDEF FRONTLINUX}
   M_VESA_32BPP = CEG_M_VESA_32BPP;
   {$ENDIF}
@@ -117,6 +129,7 @@ VAR
   BenchSecs  : TFloat;     { last RenderMandelbrot time in seconds }
   OracleStr    : STRING[40];               { status bar line 2 }
   DoDump     : Boolean;
+  UseRep     : Boolean;
 
 {---------------------------------------------------------------
   MuToPos - map smooth iteration count mu to a FRACTIONAL palette
@@ -226,20 +239,28 @@ PROCEDURE DrawStatusBar; FORWARD;
 PROCEDURE RunAudit;
 VAR
   VramBF, VramBlend, VramSolid : LongInt;
-  Ofs : Word;
+  X, Y : Integer;
   B   : Byte;
   OK  : Boolean;
   S   : STRING;
+{$IFDEF HARDWARE}
+  Buf : TCegRow;
+{$ENDIF}
 BEGIN
   VramBF := 0;  VramBlend := 0;  VramSolid := 0;
 {$IFDEF HARDWARE}
-  { Read-back oracle: 184 rows * 320 bytes = 58880 reads }
-  for Ofs := 0 to Word(SCR_W) * Word(DRAW_H) - 1 do
+  { Read-back oracle: DRAW_H rows of SCR_W bytes, row by row (the
+    640x480 frame is bank switched) }
+  for Y := 0 to DRAW_H - 1 do
   begin
-    B := Mem[$A000 : Ofs];
-    if B = 191 then Inc(VramBF)
-    else if B >= 192 then Inc(VramBlend)
-    else Inc(VramSolid);
+    Move(Mem[$A000 : CegVramOfs(LongInt(Y) * SCR_W)], Buf, SCR_W);
+    for X := 0 to SCR_W - 1 do
+    begin
+      B := Buf[X];
+      if B = 191 then Inc(VramBF)
+      else if (B >= 192) and (B <= 223) then Inc(VramBlend)
+      else Inc(VramSolid);
+    end;
   end;
 {$ENDIF}
 
@@ -292,8 +313,9 @@ END;
 
 {$IFDEF HARDWARE}
 {---------------------------------------------------------------
-  VRamText - blit string to mode 13h using BIOS 8x8 ROM font.
-  8bpp linear VRAM: one Mem write per lit pixel.
+  VRamText - blit string to 8bpp VRAM using BIOS 8x8 ROM font.
+  One Mem write per lit pixel (through CegVramOfs: 640x480 is bank
+  switched).
   Dark pixels are skipped (background already cleared to 0).
 ---------------------------------------------------------------}
 PROCEDURE VRamText(S : STRING; X, Y : Integer; Col : Byte;
@@ -303,7 +325,7 @@ VAR
   Row  : Integer;
   Bits : Byte;
   Bit  : Integer;
-  VX, VY, GOfs : Word;
+  VX, VY, GOfs, VO : Word;
 BEGIN
   for CI := 1 to Length(S) do
   begin
@@ -315,11 +337,14 @@ BEGIN
       if (VY >= 0) and (VY < SCR_H) then
       begin
         VX := X + (CI - 1) * 8;
-        for Bit := 7 downto 0 do
+        if VX + 7 < SCR_W then
         begin
-          if (VX < SCR_W) and ((Bits AND (1 SHL Bit)) <> 0) then
-            Mem[$A000 : Word(VY * SCR_W + VX)] := Col;
-          Inc(VX);
+          VO := CegVramOfs(LongInt(VY) * SCR_W + VX);
+          for Bit := 7 downto 0 do
+          begin
+            if (Bits AND (1 SHL Bit)) <> 0 then Mem[$A000 : VO] := Col;
+            Inc(VO);
+          end;
         end;
       end;
     end;
@@ -341,18 +366,14 @@ VAR
   Reg     : Registers;
   FontSeg : Word;
   FontOfs : Word;
-  Ofs     : Word;
+  Y       : Integer;
 {$ENDIF}
 BEGIN
 {$IFDEF HARDWARE}
-  { Fast clear of status bar rows: 16 rows * 320 bytes = 5120 bytes }
-  for Ofs := Word(SCR_W) * Word(DRAW_H) to
-             Word(SCR_W) * Word(SCR_H) - 1 do
-    Mem[$A000 : Ofs] := 0;
-
-  { Separator line in colour 8 }
-  for Ofs := 0 to SCR_W - 1 do
-    Mem[$A000 : Word(SY * SCR_W + Ofs)] := 8;
+  { Clear the 16 status bar rows, then the separator in colour 8 }
+  for Y := DRAW_H to SCR_H - 1 do
+    FillChar(Mem[$A000 : CegVramOfs(LongInt(Y) * SCR_W)], SCR_W, 0);
+  FillChar(Mem[$A000 : CegVramOfs(LongInt(SY) * SCR_W)], SCR_W, 8);
 
   { Get BIOS 8x8 font pointer }
   Reg.AX := $1130;  Reg.BX := $0300;
@@ -393,7 +414,7 @@ END;
 PROCEDURE RenderScene;
 {$IFDEF HARDWARE}
 VAR
-  Ofs : Word;
+  Y : Integer;
   TH, TM, TS, THS : Word;
   T0, T1, TD : LongInt;
 {$ELSE}
@@ -402,9 +423,9 @@ VAR
 {$ENDIF}
 BEGIN
 {$IFDEF HARDWARE}
-  { Fast clear: mode 13h is linear 8bpp, 184 rows * 320 bytes }
-  for Ofs := 0 to Word(SCR_W) * Word(DRAW_H) - 1 do
-    Mem[$A000 : Ofs] := 0;
+  { Clear the draw area row by row (640x480 is bank switched) }
+  for Y := 0 to DRAW_H - 1 do
+    FillChar(Mem[$A000 : CegVramOfs(LongInt(Y) * SCR_W)], SCR_W, 0);
 {$ELSE}
   SetFillStyle(SolidFill, 0);
   Bar(0, 0, SCR_W - 1, DRAW_H - 1);
@@ -448,14 +469,29 @@ VAR
                     variable first }
   Opt : Char;
   I, V, Code : Integer;
+{$IFDEF HARDWARE}
+  Reg : Registers;
+{$ENDIF}
 BEGIN
 {$IFDEF HARDWARE}
-  SetVideoMode($13);   { mode 13h: 320x200 8bpp 256-colour }
+  SetVideoMode(CEG_VMODE);   { 13h: 320x200, or $5F: 640x480 (WD90C00) }
+  { a BIOS without the mode leaves the old one set: check }
+  Reg.AH := $0F;
+  Intr($10, Reg);
+  if Reg.AL AND $7F <> CEG_VMODE then
+  begin
+    SetVideoMode($03);
+    WriteLn('FRACTAL: the video BIOS did not set mode $',
+            Copy('0123456789ABCDEF', CEG_VMODE SHR 4 + 1, 1),
+            Copy('0123456789ABCDEF', CEG_VMODE AND 15 + 1, 1),
+            ' (current mode: ', Reg.AL, ')');
+    Halt(1);
+  end;
 {$ELSE}
   { FPC preview: VESA 320x200x32bpp (DirectColor).
     The true-colour rasterizer needs > 256 colours to emulate
     the CEG DAC's per-pixel blending. }
-  WindowTitle := 'FRACTAL v2 stage5 CEG-D  320x200  ADV7146';
+  WindowTitle := 'FRACTAL v2 stage5 CEG-D  ADV7146';
   GraphDriver := VESA;
   GraphMode   := M_VESA_32BPP;
   InitGraph(GraphDriver, GraphMode, '');
@@ -472,6 +508,7 @@ BEGIN
 
   CegRastInit;
   DoDump := False;
+  UseRep := False;
   Opt := ' ';
   for I := 1 to ParamCount do
   begin
@@ -485,17 +522,21 @@ BEGIN
     begin
       Opt := UpCase(S1[1]);
       if Opt = 'D' then DoDump := True;
+      if Opt = 'P' then UseRep := True;
     end;
   end;
 
   { Mode 15 (as measured), no DPL written; palette after CEG on
-    so the ramp is stored with 8-bit values. }
-  SetCegMode(CEG_D + EDP_ON);
+    so the ramp is stored with 8-bit values.  P: mode 14. }
+  if UseRep then
+    SetCegMode(CEG_D + REP_ON)
+  else
+    SetCegMode(CEG_D + EDP_ON);
   CegLoadRampPalette;
 
   MX      := -0.75;
   MY      :=  0.0;
-  MZoom   := 120.0;   { 120 px/unit: full set visible at 320x184 }
+  MZoom   := ZOOM0;   { 120 px/unit at 320x184, 240 at 640x464 }
   MaxIter := 96;      { grows with zoom, floor 96 cap 384 }
   BenchSecs := 0.0;
   OracleStr := 'M=bench A=audit I=info 8/4/6/2 R ESC';
@@ -542,7 +583,7 @@ BEGIN
         '-':
           begin
             MZoom := MZoom / 2.0;
-            if MZoom < 20.0 then MZoom := 20.0;
+            if MZoom < ZOOMMIN then MZoom := ZOOMMIN;
             if MaxIter > 96 then MaxIter := MaxIter div 2;
             RenderScene;
           end;

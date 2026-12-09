@@ -37,19 +37,43 @@
   FPC preview: CegPutRow simulates the rules above exactly, so the
   preview shows what the chip should show.  The preview also sums
   the error against the ideal colour (CegErrReport).
+
+  Screen size: 320x200 mode 13h by default.  Defining CEG_SVGA
+  selects 640x480x256, WD90C00 BIOS mode $5F (307,200 bytes, needs
+  the card's 512 KB).  800x600x256 does not work on this card: its
+  BIOS has no such mode, and a hand-built one (SVGA800.INC) shows
+  doubled pixels at a fixed place on every line, at 36 and at
+  28 MHz, also in 640x480; only 25 MHz is clean (SVGADIAG, HW
+  2026-12-09).  That framebuffer is
+  larger than the 64 KB window at A000h, so on the hardware every
+  VRAM access goes through CegVramOfs, which sets the WD90C00 bank
+  register PR0A.  PR0A moves the window in 4 KB steps, so one call
+  per row is enough: the row starts within the first 4 KB of the
+  window and its 640 bytes never reach the window's end.
 ===================================================================}
 
 { ---------------------------------------------------------------
-  Screen constants for 320x200 mode 13h
+  Screen constants: 320x200 mode 13h, or 640x480 mode $5F
   --------------------------------------------------------------- }
 CONST
+  {$IFDEF CEG_SVGA}
+  CEG_SCR_W  = 640;
+  CEG_SCR_H  = 480;
+  CEG_VMODE  = $5F;                      { WD90C00 640x480x256 }
+  {$ELSE}
   CEG_SCR_W  = 320;
   CEG_SCR_H  = 200;
+  CEG_VMODE  = $13;
+  {$ENDIF}
   CEG_STAT_H =  16;
-  CEG_DRAW_H = CEG_SCR_H - CEG_STAT_H;   { 184 renderable rows }
+  CEG_DRAW_H = CEG_SCR_H - CEG_STAT_H;   { 184 / 464 renderable rows }
 
   {$IFDEF FRONTLINUX}
+  {$IFDEF CEG_SVGA}
+  CEG_M_VESA_32BPP = $112;               { VESA 640x480 32bpp }
+  {$ELSE}
   CEG_M_VESA_32BPP = $10F;               { VESA 320x200 32bpp }
+  {$ENDIF}
   {$ENDIF}
 
   { Palette layout: 0-15 standard VGA (UI), 16-190 dense ramp }
@@ -107,6 +131,9 @@ VAR
   CegGam      : ARRAY[0..255] OF Byte;
   CegGamMode  : Integer;
   CegPalSet   : ARRAY[0..255] OF Boolean;  { written since CegRastInit }
+  {$IFDEF CEG_SVGA}
+  CegBank     : Integer;                  { HW: current PR0A, -1 unknown }
+  {$ENDIF}
   {$IFDEF FRONTLINUX}
   CegErrSum   : Double;                   { sum of |error|, 8-bit units }
   CegErrN     : LongInt;                  { pixels compared }
@@ -136,6 +163,9 @@ BEGIN
     CegGam[I] := I;  CegPalSet[I] := False;
   end;
   CegGamMode := 0;
+  {$IFDEF CEG_SVGA}
+  CegBank := -1;
+  {$ENDIF}
   {$IFDEF FRONTLINUX}
   CegErrSum := 0.0;  CegErrN := 0;  CegErrBig := 0;  CegErrSol := 0.0;
   {$ENDIF}
@@ -238,7 +268,43 @@ BEGIN
 END;
 
 { ---------------------------------------------------------------
-  Row output.  HW: one Move into mode-13h VRAM.  FPC: exact
+  CegVramOfs -- HW: make linear VRAM address L reachable at A000h
+  and return its offset there.  The next 60 KB after L stay mapped,
+  so a whole row can follow.  Mode 13h: L itself.
+
+  WD90C00 (Paradise PVGA1A register set): PR5 (GC index $0F) := $05
+  unlocks PR0..PR4; PR0A (GC index $09) holds address bits 18..12
+  of the window start.  The offsets used stay below $1400, which is
+  in the PR0A half of the window even if the BIOS turned on the
+  second bank register PR0B.
+  --------------------------------------------------------------- }
+{$IFDEF HARDWARE}
+FUNCTION CegVramOfs(L : LongInt) : Word;
+{$IFDEF CEG_SVGA}
+VAR
+  B : Integer;
+{$ENDIF}
+BEGIN
+  {$IFDEF CEG_SVGA}
+  B := Integer(L SHR 12);
+  if B <> CegBank then
+  begin
+    if CegBank < 0 then
+    begin
+      Port[$03CE] := $0F;  Port[$03CF] := $05;   { unlock PR0..PR4 }
+    end;
+    Port[$03CE] := $09;  Port[$03CF] := B;
+    CegBank := B;
+  end;
+  CegVramOfs := Word(L AND $0FFF);
+  {$ELSE}
+  CegVramOfs := Word(L);
+  {$ENDIF}
+END;
+{$ENDIF}
+
+{ ---------------------------------------------------------------
+  Row output.  HW: one Move into VRAM.  FPC: exact
   simulation of the measured Mode D rules.
   --------------------------------------------------------------- }
 {$IFDEF FRONTLINUX}
@@ -306,7 +372,7 @@ VAR
 BEGIN
   if CegDumpOn then BlockWrite(CegDumpF, Row, CEG_SCR_W);
   {$IFDEF HARDWARE}
-  Move(Row, Mem[$A000 : Word(Y) * CEG_SCR_W], CEG_SCR_W);
+  Move(Row, Mem[$A000 : CegVramOfs(LongInt(Y) * CEG_SCR_W)], CEG_SCR_W);
   {$ELSE}
   CegSimRow(Row, OR_, OG, OB);
   for X := 0 to CEG_SCR_W - 1 do
@@ -327,7 +393,8 @@ BEGIN
   if X1 > CEG_SCR_W - 1 then X1 := CEG_SCR_W - 1;
   if X1 < X0 then Exit;
   {$IFDEF HARDWARE}
-  Move(Row[X0], Mem[$A000 : Word(Y) * CEG_SCR_W + X0], X1 - X0 + 1);
+  Move(Row[X0], Mem[$A000 : CegVramOfs(LongInt(Y) * CEG_SCR_W + X0)],
+       X1 - X0 + 1);
   {$ELSE}
   CegSimRow(Row, OR_, OG, OB);
   for X := X0 to X1 do
