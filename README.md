@@ -388,21 +388,44 @@ in front of it, `[BG][FG]`. Under the measured Mode D rules both show the
 background: `[BG]` follows a solid and shows itself, `[FG]` is followed by a code
 and shows the previous output. They set A = BG and B = FG, so coverage k/32 is
 code 224 − k (k = 32 gives code 192, pure FG; an empty pixel inside a run gives
-223, 1/32 FG). Empty pixels outside runs are plain BG solids. A run continues
-over single empty pixels; two end it and become the next run's set-up, so the
-colour pair can change at every word space. The preview simulates the chip per
-scanline and compares every pixel with the intended blend: mean error 0.07 (8-bit
-units) over all pages and variants. Only pixels where two differently coloured
-glyphs come within one pixel of each other keep the earlier pair.
+223, 1/32 FG). Empty pixels outside runs are plain BG solids. The preview
+simulates the chip per scanline and compares every pixel with the intended
+blend: mean error 0.43 (8-bit units) over all pages and variants, nearly all of
+it from the 1/32 tint of the edge pads below.
 
-`G` switches the blend from the DAC's voltage mixing to linear light (the share
-that gives the luminance of a linear-light blend, display gamma 2.2).
+**What the hardware adds.** A 640×480 capture of the first version (black on
+white, pixel-aligned with the preview) showed two effects the chip model lacks:
+
+| White share of the code | 2/32 | 4/32 | 8/32 | 16/32 | 24/32 | 30/32 |
+|---|---|---|---|---|---|---|
+| A straight mix (0–255) | 16 | 32 | 64 | 128 | 191 | 239 |
+| Captured (black 3, white 246) | 79 | 104 | 136 | 183 | 211 | 236 |
+
+Partly covered pixels came out far too light, so text below 18 px looked grey.
+CEGTX640 now picks for each coverage the code whose measured grey is nearest the
+straight mix (`G` switches back to the nominal codes). The blend output also
+responds slowly: within one pixel it follows a code change only about two thirds
+of the way, between codes as well as from a solid to a code and back. A run's
+first black pixel showed 133 and the pixel after its last one 130. So every run
+now starts and ends with a pad, code 223 (31/32 background), which takes most
+of that smear on a background pixel (`P` switches the pads off). A run
+continues over up to three empty pixels with the same colour pair; a change of
+pair needs two empty pixels, so the pair can still change at every word space.
+The pads cannot remove the smear inside glyphs: the chip simply has a soft
+horizontal response.
+
+A second capture (each page with `G` and `P` toggled, compared pixel by pixel
+with the encoded bytes) confirms both: on page 1, partly covered pixels were off
+by 84 (0–255) with the nominal codes and by 10 with the curve; the text reached
+53 % of its intended darkness, now 102 %. The first black pixel of a run showed
+163, with the pads 12. Small sizes were broken before (`1` read as `l`, `the` as
+`tre`) and are clean now down to 9 px.
 
 **Pages:** 1 sizes 8–32 px with a paragraph, 2 all 16 colours on four
 backgrounds plus a syntax-coloured listing and highlight boxes, 3 an 11 px word
 4× and 1:1 in each variant.
 
-**Command line:** `CEGTX640 [1-3] [H0|H1|H2] [G] [X]`. `X` renders every page
+**Command line:** `CEGTX640 [1-3] [H0|H1|H2] [G] [P] [X]` (`G`, `P`: nominal codes, no pads). `X` renders every page
 and variant and quits: on DOS it prints the render times (`CEGTX640 X > T.TXT`),
 in the preview the encoder check. Copy `CEGGLYPH.FNT` next to `CEGTX640.EXE`.
 

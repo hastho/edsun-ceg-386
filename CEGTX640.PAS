@@ -18,21 +18,34 @@
     a solid whose right neighbour is a code shows the previous output
     code C shows B*(224-C)/32 + A*(C-192)/32
   Every run of covered pixels gets two set-up pixels in front of it:
-      ... BG  BG  [BG] [FG] code code code ...  BG  BG ...
+      ... BG  BG  [BG] [FG] (223) code code ... code (223)  BG ...
   [BG] after a solid shows itself, [FG] is followed by a code, so it
   shows the previous output = BG: both look like background.  They
-  set A = BG, B = FG, so coverage k/32 is code 224 - k (k = 32: 192,
+  set A = BG, B = FG, so FG share k/32 is code 224 - k (k = 32: 192,
   pure FG; k = 0 inside a run: 223, 1/32 FG).  Empty pixels are plain
-  BG solids.  A run continues over single empty pixels (no room for a
-  new set-up); two empty pixels end it, and they are the next run's
-  set-up.  Text colour or background can therefore change wherever
-  two empty pixels separate the glyphs, i.e. at every word space.
+  BG solids.
+
+  Edge pads (223, nearly BG) before and after each run: on the
+  hardware the blend output follows a code change only about two
+  thirds of the way within one pixel, so a run's first pixel and the
+  pixel after it come out half grey.  The pads take that smear on a
+  background pixel.  A run continues over gaps of up to 3 empty
+  pixels with the same colour pair (no room for pad, set-up and pad);
+  a pair change needs 2 empty pixels (set-up only, pads where they
+  fit).  Text colour or background can change at every word space.
+
+  Code curve: the hardware does not mix linearly.  Captured black on
+  white (0..246), by white share s/32 of the code: s=2: 79, 4: 104,
+  8: 136, 16: 183, 24: 211, 30: 236 (a straight mix: 16, 32, 64, 128,
+  191, 239).  CurveTab picks the code whose measured grey is nearest
+  the straight mix, so the screen matches the preview's blend.
 
   Pages:  1 sizes 8..32 px    2 16 colours    3 zoom 4x
   Keys :  1 2 3 page   H hinting: gasp / unhinted / mono
-          G blend: voltage (as the DAC mixes) / linear light
+          G code curve: measured / nominal   P edge pads on / off
           Esc quit
-  Command line: CEGTX640 [page] [H0|H1|H2] [G] [X]
+  Command line: CEGTX640 [page] [H0|H1|H2] [G] [P] [X]
+          (G and P switch the curve and the pads off)
           X: render every page and variant, then quit and print the
           render times (DOS) or the encoder check (preview).
 
@@ -135,8 +148,9 @@ VAR
   BCov, BFg, BBg : PBand;          { current text band }
   BandH   : Integer;
 
-  LinTab  : ARRAY[0..15, 0..15, 0..32] OF Byte;
-  LinOn   : Boolean;
+  CurveTab : ARRAY[0..32] OF Byte;
+  CurveOn  : Boolean;
+  PadOn    : Boolean;
   CurVar  : Integer;
   Page    : Integer;
   Ticks   : LongInt;
@@ -231,42 +245,40 @@ BEGIN
 END;
 
 { ===============================================================
-  Blend table: coverage -> FG share in 1/32 for a colour pair.
-  Voltage: share = coverage, as the DAC mixes.  Linear light: the
-  share whose voltage mix gives the luminance a linear-light blend
-  would have (display gamma 2.2, on the pair's luma).
+  Code curve: wanted FG share k/32 -> code FG share, from the grey
+  the hardware shows for each code (captured, black on white; white
+  share s = 0, 2, .. 32, s = 32 is the background itself).  The same
+  shares are used for every colour pair.
   =============================================================== }
-FUNCTION Luma(C : Integer) : Double;
-BEGIN
-  Luma := (0.299 * CegR8[C] + 0.587 * CegG8[C] + 0.114 * CegB8[C]) / 255.0;
-END;
+CONST
+  HW_GREY : ARRAY[0..16] OF Byte =
+    (3, 79, 104, 123, 136, 151, 162, 172, 183, 189, 200, 209, 211,
+     222, 228, 236, 246);
 
-PROCEDURE BuildLinTab;
+PROCEDURE BuildCurve;
 VAR
-  F, B, K, S : Integer;
-  YF, YB, LF, LB, T, V : Double;
+  K, S, Best : Integer;
+  H : ARRAY[0..32] OF Double;
+  Want, D, BestD : Double;
 BEGIN
-  for F := 0 to 15 do
-    for B := 0 to 15 do
+  for S := 0 to 32 do
+    if Odd(S) then
+      H[S] := (HW_GREY[S DIV 2] + HW_GREY[S DIV 2 + 1]) / 2.0
+    else
+      H[S] := HW_GREY[S DIV 2];
+  for S := 0 to 32 do                { 0 = FG, 1 = BG }
+    H[S] := (H[S] - HW_GREY[0]) / (HW_GREY[16] - HW_GREY[0]);
+  for K := 0 to 32 do
+  begin
+    Want := (32 - K) / 32.0;         { BG share on screen }
+    Best := 0;  BestD := 9.0;
+    for S := 0 to 32 do
     begin
-      YF := Luma(F);  YB := Luma(B);
-      if YF > 0.0 then LF := Exp(2.2 * Ln(YF)) else LF := 0.0;
-      if YB > 0.0 then LB := Exp(2.2 * Ln(YB)) else LB := 0.0;
-      for K := 0 to 32 do
-      begin
-        if Abs(YF - YB) < 0.02 then
-          S := K
-        else
-        begin
-          T := LB + (LF - LB) * K / 32.0;
-          if T > 0.0 then V := Exp(Ln(T) / 2.2) else V := 0.0;
-          S := Round(32.0 * (V - YB) / (YF - YB));
-          if S < 0 then S := 0;
-          if S > 32 then S := 32;
-        end;
-        LinTab[F, B, K] := S;
-      end;
+      D := Abs(H[S] - Want);
+      if D < BestD then begin BestD := D; Best := S; end;
     end;
+    CurveTab[K] := 32 - Best;
+  end;
 END;
 
 { ===============================================================
@@ -364,34 +376,59 @@ END;
   =============================================================== }
 FUNCTION CodeFor(F, B, K : Integer) : Byte;
 BEGIN
-  if LinOn and (F < 16) and (B < 16) then K := LinTab[F, B, K];
+  if CurveOn then K := CurveTab[K];
   if K <= 0 then CodeFor := 223 else CodeFor := 224 - K;
+END;
+
+{ Next covered pixel in X+1 .. X+Lim, or -1 }
+FUNCTION NextCov(VAR Cv : TBRow; X, Lim : Integer) : Integer;
+VAR N : Integer;
+BEGIN
+  NextCov := -1;
+  N := X + 1;
+  while (N <= X + Lim) and (N < SCR_W) do
+  begin
+    if Cv[N] > 0 then begin NextCov := N; Exit; end;
+    Inc(N);
+  end;
 END;
 
 PROCEDURE EncodeRow(VAR Cv, Fg, Bg : TBRow; VAR Row : TCegRow);
 VAR
-  X, E, N, F, B : Integer;
+  X, E, N, F, B, Last, Gap : Integer;
   Go : Boolean;
 BEGIN
+  if PadOn then Gap := 4 else Gap := 2;
+  Last := -1;                        { last pixel used by a run }
   X := 0;
   while X < SCR_W do
   begin
     if Cv[X] = 0 then
     begin
-      Row[X] := Bg[X];
+      if X > Last then Row[X] := Bg[X];
       Inc(X);
     end
-    else if X < 2 then
+    else if X - 2 <= Last then
     begin
       { no room for the set-up pair: nearest solid }
       if Cv[X] >= 16 then Row[X] := Fg[X] else Row[X] := Bg[X];
+      Last := X;
       Inc(X);
     end
     else
     begin
       F := Fg[X];  B := Bg[X];
-      Row[X - 2] := B;               { shows itself: background }
-      Row[X - 1] := F;               { hidden, shows B: background }
+      if PadOn and (X - 3 > Last) then
+      begin
+        Row[X - 3] := B;             { shows itself: background }
+        Row[X - 2] := F;             { hidden, shows B: background }
+        Row[X - 1] := 223;           { pad: 31/32 BG }
+      end
+      else
+      begin
+        Row[X - 2] := B;
+        Row[X - 1] := F;
+      end;
       Inc(StatRuns);
       E := X;
       Go := True;
@@ -400,14 +437,25 @@ BEGIN
         if (Cv[E] > 0) and ((Fg[E] <> F) or (Bg[E] <> B)) then
           Inc(StatClash);            { other pair, no room to switch }
         Row[E] := CodeFor(F, B, Cv[E]);
-        N := E + 1;
+        { go on over a gap too small for pad + set-up + pad (same
+          pair) or for a set-up (other pair) }
+        N := NextCov(Cv, E, Gap);
         Go := False;
-        if N < SCR_W then
+        if N >= 0 then
+          if (Fg[N] = F) and (Bg[N] = B) then Go := True
+          else Go := N - E <= 2;
+        if Go then E := E + 1;
+      end;
+      Last := E;
+      { trailing pad, if the next run's set-up leaves room for it }
+      if PadOn and (E + 1 < SCR_W) then
+      begin
+        N := NextCov(Cv, E, 3);
+        if (N < 0) or (N - E >= 4) then
         begin
-          if Cv[N] > 0 then Go := True
-          else if (N + 1 < SCR_W) and (Cv[N + 1] > 0) then Go := True;
+          Row[E + 1] := 223;
+          Last := E + 1;
         end;
-        if Go then E := N;
       end;
       X := E + 1;
     end;
@@ -427,7 +475,7 @@ BEGIN
   begin
     F := Fg[X];  B := Bg[X];  K := Cv[X];
     if K = 0 then F := B;
-    if LinOn and (F < 16) and (B < 16) then K := LinTab[F, B, K];
+    if CurveOn then K := CurveTab[K];
     IR := CegR8[B] + (CegR8[F] - CegR8[B]) * K / 32.0;
     IG := CegG8[B] + (CegG8[F] - CegG8[B]) * K / 32.0;
     IB := CegB8[B] + (CegB8[F] - CegB8[B]) * K / 32.0;
@@ -515,8 +563,8 @@ CONST
     'the hints put every stem on whole pixels, so the blend tones',
     'appear only where an outline really crosses a pixel.  Press H',
     'to compare with unhinted outlines and with black-and-white',
-    'hinting, G to switch the blend from the DAC''s voltage mixing',
-    'to linear light.  Only 16 palette entries are in use.');
+    'hinting, G for the nominal code curve, P without edge pads.',
+    'Only 16 palette entries are in use.');
 VAR
   I, Y : Integer;
 BEGIN
@@ -694,11 +742,12 @@ VAR
   Y : Integer;
 BEGIN
   T := IntStr(Page) + ' ' + PNAME[Page] + '  ' + VAR_NAME[CurVar];
-  if LinOn then T := T + '  linear light' else T := T + '  voltage';
+  if CurveOn then T := T + '  curve' else T := T + '  nominal';
+  if PadOn then T := T + ' pads' else T := T + ' no pads';
   {$IFDEF HARDWARE}
   T := T + '  ' + IntStr(Ticks * 55) + ' ms';
   {$ENDIF}
-  T := T + '   1 2 3 H G Esc';
+  T := T + '   1 2 3 H G P Esc';
   FillRows(DRAW_H, DRAW_H, C_DGRAY);
   Y := TextLine(DRAW_H + 1, F_SANS, 11, V_GASP, 6, C_WHITE, C_DGRAY, T);
   FillRows(Y, SCR_H - 1, C_DGRAY);
@@ -731,14 +780,15 @@ VAR
   {$ENDIF}
 BEGIN
   New(BCov);  New(BFg);  New(BBg);
-  Page := 1;  CurVar := V_GASP;  LinOn := False;  Check := False;
+  Page := 1;  CurVar := V_GASP;  CurveOn := True;  PadOn := True;  Check := False;
   for I := 1 to ParamCount do
   begin
     A := ParamStr(I);
     case UpCase(A[1]) of
       '1'..'3': Page := Ord(A[1]) - Ord('0');
       'H': if Length(A) > 1 then CurVar := (Ord(A[2]) - Ord('0')) MOD 3;
-      'G': LinOn := True;
+      'G': CurveOn := False;
+      'P': PadOn := False;
       'X': Check := True;
     end;
   end;
@@ -772,7 +822,7 @@ BEGIN
   SetCegMode(CEG_D + EDP_ON);        { Mode 15, as FRACTAL }
   for I := 0 to 15 do                { 8-bit VGA colours, CEG on }
     CegSetPal8(I, VGA_PAL_R[I], VGA_PAL_G[I], VGA_PAL_B[I]);
-  BuildLinTab;
+  BuildCurve;
 
   if Check then
   begin
@@ -780,10 +830,12 @@ BEGIN
     begin
       Page := 1 + I MOD 3;
       CurVar := (I DIV 3) MOD 3;
-      LinOn := I >= 9;
+      if I >= 9 then CurVar := V_GASP;
+      CurveOn := I < 9;
+      PadOn := I < 9;
       Render;
       Log[I] := 'page ' + IntStr(Page) + ' ' + VAR_NAME[CurVar];
-      if LinOn then Log[I] := Log[I] + ' linear';
+      if I >= 9 then Log[I] := Log[I] + ' nominal, no pads';
       Log[I] := Log[I] + ': runs ' + IntStr(StatRuns) + ', pair clashes ' +
                 IntStr(StatClash);
       {$IFDEF HARDWARE}
@@ -817,7 +869,8 @@ BEGIN
       '2': begin Page := 2; Render; end;
       '3': begin Page := 3; Render; end;
       'H': begin CurVar := (CurVar + 1) MOD 3; Render; end;
-      'G': begin LinOn := not LinOn; Render; end;
+      'G': begin CurveOn := not CurveOn; Render; end;
+      'P': begin PadOn := not PadOn; Render; end;
     end;
   end;
 
