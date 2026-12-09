@@ -206,7 +206,7 @@ software emulator.
 | **MYSTIFY** | — | Lissajous screensaver; CEG produces colour-to-colour blending where lines cross |
 | **FRACTAL** | `S` | Switch between Mandelbrot and raytraced spheres; right half uses CEG colour blending |
 | **LINETEST** | — | Diagnostic: aliased vs. CEG line at 9 angles side by side |
-| **CEG_DEMO** | — | Original 1991 Kalwa listing: one aliased line, one CEG anti-aliased line |
+| **CEG_DEMO** | — | Original 1991 Kalwa listing (not included): one aliased line, one CEG anti-aliased line |
 
 ---
 

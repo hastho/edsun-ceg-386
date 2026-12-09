@@ -6,7 +6,6 @@ FRACTAL.PAS  Mandelbrot smooth-gradient via CEG mode D
 RAYDEMO.PAS  Ray-traced CEG scene (sphere + plane + sun)
 CEGMODE.INC  CEG mode-byte table for ADV7141/7146/7148 (shared)
 CEGRASTR.INC CEG mode D encoder pass (shared by FRACTAL + RAYDEMO)
-BIOSGRAF.INC BIOS INT 10h graphics helpers
 
 All sources CRLF. Validated on the Linux side with FPC 3.2.2:
 renders are pixel-identical to the Linux preview (cmp = 0).

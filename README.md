@@ -16,12 +16,12 @@ The code is **dual-mode**:
 working on real hardware (ECS 386A / Intel 386DX-25 / IIT 3C87-25 / WD90C00-JK /
 ADV7146KN50):
 
-- `CEG_DEMO.EXE` (Kasten 8, Mode C) — both lines render correctly at 640×480:
+- `CEG_DEMO.EXE` (Kalwa's c't listing, Kasten 8, Mode C; not included here) — both lines render correctly at 640×480:
   upper line shows standard Bresenham staircase aliasing; lower line is visibly
   smooth via CEG Mode C real-time anti-aliasing.
   Note: `BGIPath` must point to the directory containing `EGAVGA.BGI`.
 
-- `EDP_DEMO.EXE` (Kasten 9, Mode D+EDP) — the three-hop `EDSUNCEG` handshake
+- `EDP_DEMO.EXE` (Kalwa's c't listing, Kasten 9, Mode D+EDP; not included here) — the three-hop `EDSUNCEG` handshake
   activates Mode D+EDP correctly; the EDP escape code `$BF` and mid-scanline RGB
   palette reload sequence produce the red→blue gradient as described in the article.
 
@@ -225,9 +225,6 @@ without any surviving copy of the original Panacea DLD to reference.
 | File | Purpose |
 |---|---|
 | `CEGMODE.INC` | Dual-mode CEG driver (hardware port I/O + software emulator) |
-| `BIOSGRAF.INC` | BIOS pixel primitives from c't article (SetVideoMode, SetPixel) |
-| `CEG_DEMO.PAS` | Original Kalwa CEG_Demo (c't 11/91 Kasten 8) — **hardware validated** |
-| `EDP_DEMO.PAS` | Original Kalwa EDP_Demo (c't 11/91 Kasten 9) — **hardware validated** |
 | `CEGDEMO.PAS` | Info hub & launcher: 800×600 info screen + live CEG demos + menu |
 | `ACADCEG.PAS` | AutoCAD R10-style CAD demo: shaft support bracket, `A` toggles CEG |
 | `MYSTIFY.PAS` | Bouncing-line screensaver with left=aliased / right=CEG split |
@@ -530,18 +527,16 @@ colours within a few levels but loses detail in dark gradients.
 
 ## Building for DOS with Turbo Pascal 5.5 / 6.0
 
-Copy `*.PAS`, `CEGMODE.INC`, and `BIOSGRAF.INC` to the DOS machine, then:
+Copy `*.PAS` and `*.INC` to the DOS machine, then:
 
 ```dos
-TPC CEG_DEMO.PAS
-TPC EDP_DEMO.PAS
 TPC CEGDEMO.PAS
 TPC ACADCEG.PAS
 TPC MYSTIFY.PAS
 TPC FRACTAL.PAS
 ```
 
-`BUILD.BAT` compiles all six in one step (also used for automated DOSBox builds).
+`BUILD.BAT` compiles the demos in one step (also used for automated DOSBox builds).
 
 Turbo Pascal does not define `FPC`, so `{$IFDEF FPC}` / `{$IFDEF FRONTLINUX}` blocks
 are skipped and `{$DEFINE HARDWARE}` is active.  `CEGMODE.INC` writes the three-hop
@@ -553,7 +548,10 @@ FPC compatibility mode is selected via `-Mtp` on the FPC command line instead.
 
 ### Hardware validation
 
-Both original Kalwa listings have been confirmed on a real PC with an ADV714x:
+Both original Kalwa listings have been confirmed on a real PC with an ADV714x.
+Achim Kalwa's listings from c't 11/91 (Kasten 8–10) are not included
+(copyright Heise); type them in from the magazine to build them.
+The reference captures are in `original_ct/`.
 
 **`CEG_DEMO.EXE`** (Kasten 8, Mode C anti-aliasing)
 - The upper line (standard `Line()`) shows the Bresenham staircase
