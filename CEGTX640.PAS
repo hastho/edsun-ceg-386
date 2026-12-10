@@ -553,7 +553,7 @@ CONST
   NSZ = 12;
   SIZES : ARRAY[0..NSZ - 1] OF Integer =
     (8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 32);
-  NPAR = 10;
+  NPAR = 11;
   PAR : ARRAY[0..NPAR - 1] OF STRING[90] = (
     'In 1991 the Edsun CEG/DAC promised anti-aliased graphics on',
     'plain VGA cards: the RAMDAC itself blends two palette colours',
@@ -564,7 +564,8 @@ CONST
     'appear only where an outline really crosses a pixel.  Press H',
     'to compare with unhinted outlines and with black-and-white',
     'hinting, G for the nominal code curve, P without edge pads.',
-    'Only 16 palette entries are in use.');
+    'This demo uses the 16 VGA colours; the mode has 223 solid',
+    'colours, and the blends take no palette entries at all.');
 VAR
   I, Y : Integer;
 BEGIN
