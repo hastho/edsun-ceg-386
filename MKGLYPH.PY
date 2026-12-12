@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """MKGLYPH.PY -- pre-render hinted grey glyphs into CEGGLYPH.FNT for CEGTX640.
 
-Usage:  python3 MKGLYPH.PY            -> CEGGLYPH.FNT
+Usage:  python3 MKGLYPH.PY            -> CEGGLYPH.FNT  (CEGTX640)
+        python3 MKGLYPH.PY wp         -> CEGWRITE.FNT  (CEGWRITE)
+
+CEGWRITE.FNT holds only variant 0 (the font's own choice), for eight
+faces: 0 Sans, 1 Sans Mono, 2 Sans Bold, 3 Sans Oblique, 4 Sans Bold
+Oblique, 5 Mono Bold, 6 Mono Oblique, 7 Mono Bold Oblique; the Sans
+faces at 11, 13, 17 and 24 px, the Mono faces at 13 px.
 
 The glyphs come from FreeType with the font's own TrueType bytecode
 hinting, run by the classic (v35) interpreter: the full hinting of the
@@ -43,15 +49,26 @@ os.environ["FREETYPE_PROPERTIES"] = "truetype:interpreter-version=35"
 import freetype  # noqa: E402
 from fontTools.ttLib import TTFont  # noqa: E402
 
-DST = "CEGGLYPH.FNT"
-FONTS = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-]
-SIZES = [
-    [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 32],   # face 0
-    [12, 14],                                          # face 1
-]
+DJ = "/usr/share/fonts/truetype/dejavu/"
+WP = len(sys.argv) > 1 and sys.argv[1] == "wp"
+if WP:
+    DST = "CEGWRITE.FNT"
+    FONTS = [DJ + f for f in (
+        "DejaVuSans.ttf", "DejaVuSansMono.ttf", "DejaVuSans-Bold.ttf",
+        "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf",
+        "DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Oblique.ttf",
+        "DejaVuSansMono-BoldOblique.ttf")]
+    SANS = [11, 13, 17, 24]
+    SIZES = [SANS, [13], SANS, SANS, SANS, [13], [13], [13]]
+    VARIANTS = (0,)
+else:
+    DST = "CEGGLYPH.FNT"
+    FONTS = [DJ + "DejaVuSans.ttf", DJ + "DejaVuSansMono.ttf"]
+    SIZES = [
+        [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 32],   # face 0
+        [12, 14],                                          # face 1
+    ]
+    VARIANTS = (0, 1, 2)
 GASP_GRIDFIT, GASP_DOGRAY = 1, 2
 V_GASP, V_PLAIN, V_MONO = 0, 1, 2
 
@@ -120,7 +137,7 @@ def main():
     sets = []
     for fi, path in enumerate(FONTS):
         for ppem in SIZES[fi]:
-            for v in (V_GASP, V_PLAIN, V_MONO):
+            for v in VARIANTS:
                 asc, desc, hgt, data = render_set(path, ppem, v)
                 sets.append((fi, ppem, v, asc, desc, hgt, data))
     out = bytearray(b"CGF1" + struct.pack("<H", len(sets)))

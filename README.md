@@ -235,7 +235,9 @@ without any surviving copy of the original Panacea DLD to reference.
 | `SCROLLT.PAS` | Mode X hardware scroll test: pre-encoded landscape, left-edge fix, split-screen status |
 | `HELIT.PAS` | Helicopter sprite over the hardware-scrolled CEG landscape (heli-rescue groundwork) |
 | `CEGTX640.PAS` | Hinted anti-aliased text at 640×480×256: 16 colours, any pair per word, 32-step Mode D blends |
-| `MKGLYPH.PY` | Pre-renders hinted grey glyphs with FreeType into `CEGGLYPH.FNT` |
+| `CEGWRITE.PAS` | Word processor at 640×480: hinted anti-aliased text in 4 styles × bold/italic × 16 colours, greyscale images, assembly inner loops |
+| `MKGLYPH.PY` | Pre-renders hinted grey glyphs with FreeType into `CEGGLYPH.FNT` (and `CEGWRITE.FNT` with `wp`) |
+| `MKIMAGE.PY` | Ray traces the greyscale sample image `SPHERES.PGM` |
 | `SVGADIAG.PAS` | DOS: register dump + test grid for a video mode, register overrides (WD90C00 diagnosis) |
 
 ---
@@ -428,6 +430,128 @@ backgrounds plus a syntax-coloured listing and highlight boxes, 3 an 11 px word
 **Command line:** `CEGTX640 [1-3] [H0|H1|H2] [G] [P] [X]` (`G`, `P`: nominal codes, no pads). `X` renders every page
 and variant and quits: on DOS it prints the render times (`CEGTX640 X > T.TXT`),
 in the preview the encoder check. Copy `CEGGLYPH.FNT` next to `CEGTX640.EXE`.
+
+### CEGWRITE — a word processor with CEG text and greyscale images
+
+`CEGWRITE.PAS` turns the CEGTX640 text into an editor. It runs at 640×480 in
+256 colours, like CEGTX640. 800×600×256 doesn't work on this card: it doubles
+pixels above 25 MHz.
+
+**Text.** DejaVu Sans in four styles: normal 13 px, heading 1 24 px, heading 2
+17 px, and Sans Mono 13 px. Each style comes in regular, bold, italic and bold
+italic, and in all 16 VGA colours. `python3 MKGLYPH.PY wp` pre-renders the 20
+glyph sets (194 KB) into `CEGWRITE.FNT`, hinted as in CEGTX640. The editor
+loads a set when its style is first used. Encoding: one `[BG][FG] 223` set-up
+before each run, a `223` pad after it, coverage through the measured code
+curve. Text colour and background are kept per column, so a row splits into
+segments of one colour pair (page, selection, coloured words); runs never cross
+a segment boundary.
+
+**Editing.** Word wrap; selection with Shift and the arrows, or Alt+M; cut,
+copy and paste; F5–F8 set the style of a paragraph; Alt+B, Alt+I and Alt+C set
+bold, italic and colour for the selection or for the next characters typed.
+The single status bar is laid out like WordPerfect's. On the left are the
+file name, F1 for help, then a message or the keys that fit the situation
+(selection, mark mode, cursor on an image, plain typing), as many as fit.
+On the right are the style being typed, line and column. The numbers have
+fixed fields, so nothing moves while typing. F1 shows the keys.
+
+**Documents are Markdown.** F2 saves and F3 opens. A `.MD` name means
+Markdown, any other name means plain text, and old `.CGW` files still
+open. The subset written:
+
+| CEGWRITE | Markdown |
+|---|---|
+| Heading 1 / 2 | `# …` / `## …` (headings are bold) |
+| Normal paragraph | one line, a blank line between paragraphs; `&nbsp;` alone is an empty paragraph, and leading spaces are written as `&nbsp;` |
+| Mono paragraph | lines of a ```` ``` ```` fence; mono with bold, italic or colour is written as a paragraph of `` `code` `` spans |
+| Bold, italic, both | `**…**`, `*…*`, `***…***` |
+| Colour | `<span style="color:#a80000">…</span>` (the VGA palette value) |
+| Image | `![](SPHERES.PGM)` |
+| `\ ` `` ` `` `* _ [ ] < > &` | escaped with `\`, as are a leading `# - + =` and the `.` in a leading `1.` |
+
+Other Markdown files open as well. Setext headings (`===`, `---`) and
+`###` and deeper become heading 1 and 2. List items and quotes become
+paragraphs with their markers. Links show their text. `__` and `_`
+mean bold and italic. Entities (`&amp;` `&lt;` `&gt;` `&quot;` `&nbsp;`
+`&#NN;`) are decoded. Colours may be any hex value or CSS name and are
+mapped to the nearest VGA colour. The fonts only have ASCII, so UTF-8
+dashes, quotes and ellipses become ASCII, and ä ö ü ß become ae oe ue ss.
+
+The script command `[RT]` saves the document as `RT.MD`, opens it again
+and compares every character, its style and the image names.
+`dos/MD.KEY` types every kind of text, paragraph and escape into the
+welcome page and checks three round trips (3 of 3 equal). The DOS and
+preview copies of the saved file are byte-identical.
+
+**Greyscale images.** F4 inserts an 8-bit binary PGM. Palette entries 16–190
+hold a grey ramp, and `CegEncodeRange` (CEGRASTR) writes each image row once,
+at load time, as runs of two neighbouring ramp entries plus blend codes. Lines
+then copy the cached rows. Images up to 512×400 and 64,000 bytes; larger files
+are reduced by whole factors as they load. `MKIMAGE.PY` ray traces the sample
+`SPHERES.PGM` (320×200). The card shows mid greys brighter than the preview,
+so on DOS the ramp is bent by an exponent: 1.6 by default (it looked best on the 386's CRT), Alt+G cycles
+1.0 / 1.3 / 1.6 / 2.0, and `G0`–`G3` on the command line picks one. Black,
+white and the 16 text colours stay unchanged.
+
+**Speed.**
+- Only changed lines are drawn again, and nothing is drawn while more keys
+  are waiting.
+- Video memory is the bottleneck on the 386: writing a 640-byte row takes
+  0.85 ms (`CEGWRITE B`, 2026-12-10), so a full screen costs about 0.4 s
+  in writes alone, and reading back is as slow. Every row therefore goes
+  through `PutRow`, which keeps a checksum of each 32-byte chunk of what
+  the screen shows (38 KB) and writes only the chunks that changed.
+  Moving the cursor rewrites a column; typing a character writes about
+  3.6 KB instead of 24 KB. F9 repaints everything.
+- Scrolling is done by the CRTC. The document area (rows 0–461) is a
+  window into the 512 KB of VRAM: 819 rows of 640 bytes. The one status
+  bar at the bottom is a split screen (line compare 461) and comes from
+  VRAM rows 0–17, so it never moves. To scroll, the start
+  address moves by the height of the lines that left (160 address units
+  per row: mode 5Fh addresses doublewords). The rows that come into view
+  are drawn beyond the old window first, and the new start takes effect
+  at the next vertical retrace, so the lines appear all at once. The
+  window can travel 339 rows (about 20 lines) in one direction. Past that
+  it starts again with a full redraw (a "rebase"), with 64 rows of room
+  behind it. Checksums are kept per VRAM row (modulo 462), so the rows
+  that stay in view keep theirs. An earlier version scrolled by reading
+  rows back from VRAM and took 786 ms per line on the 386.
+- Glyph coverage is added a whole glyph at a time. Overlapping glyphs may
+  sum above 32; the code table covers every byte.
+- Each band row remembers the span it covers, so empty rows and the empty
+  ends of rows cost only the VRAM write.
+- The run encoder (`EncodeSeg`), the glyph blit (`BlitGlyph`) and the
+  segment scan (`FirstDiff`) are TP 6 BASM. Their Pascal versions are the
+  reference (`R` on the command line).
+
+Timings in ms: Pascal and assembly in DOSBox-X at a fixed 10,000 cycles,
+and assembly on the 386. 386 run 1 wrote every row whole; run 2 wrote
+only the changed chunks:
+
+| Operation | Pascal, DOSBox | Asm, DOSBox | 386 run 1 | 386 run 2 | Asm, DOSBox, HW scroll |
+|---|---|---|---|---|---|
+| Full redraw | 682 | 209 | 753 | 863 | 280 |
+| Typing a character | 74 | 19 | 77 | 58 | 25 |
+| Scrolling by one line | — | 104 | 786 | 726 | 49 |
+
+**Checks.** `CEGWRITE K=script` plays keys from a file, `D` dumps every encoded
+row, and the script command `[V]` compares the screen with a full redraw
+(checksums of the rows read back from VRAM). One script of 74 checks types,
+selects, cuts and pastes, scrolls line by line and by page, inserts an image,
+saves and reopens a document. A second script (`dos/SCROLL.KEY`, 73
+checks) scrolls line by line through the whole document and back, pages,
+types new lines at the bottom of the window and joins them again, and
+jumps to both ends. It includes 5 rebases. Each check also compares the
+CRTC start address read back from the card. All 74 pass in the preview and in DOSBox-X's
+Paradise emulation. The DOS dumps (assembly and Pascal) and the preview's are
+byte-identical, and so are the saved files. The script is `dos/TEST.KEY`; on the
+386, `CEGWRITE K=TEST.KEY > VERIFY.TXT` runs the same 74 checks against the real
+VRAM (it saves `T2.CGW`).
+
+**Command line:** `CEGWRITE [file] [K=script] [B] [R] [D]`. `B` prints the
+timings and the free heap (`CEGWRITE B > BENCH.TXT`). Copy `CEGWRITE.FNT` and
+`SPHERES.PGM` next to `CEGWRITE.EXE`.
 
 ### COPPER and WALKER — showcase scenes
 
