@@ -6,7 +6,8 @@ Collected 2026-12-13. The machine is the target: a 386 with Turbo Pascal 6
 NetWare-captured HP LaserJet 5MP on LPT1 and a Seikosha SP-1900 9-pin printer.
 
 Order agreed: page layout, print preview and PCL printing first (built
-2026-12-13; the test page printed correctly on the LaserJet 5MP).
+2026-12-13; the test page printed correctly on the LaserJet 5MP), then
+the spell checker (built 2026-12-14).
 
 ## 1. Pages and printing
 
@@ -40,17 +41,25 @@ Order agreed: page layout, print preview and PCL printing first (built
 
 ## 2. Spelling
 
-- [ ] **Check as you type, 1st Word Plus style**: a beep at the end of a
+Built 2026-12-14 (CEGSPELL), from an OpenSpellGEOS dictionary instead of
+a Bloom filter: the `.DCT` file is read in place (index in the heap,
+leaves cached in EMS), so there are no false "correct" answers and
+suggestions come from real words.
+
+- [x] **Check as you type, 1st Word Plus style**: a beep at the end of a
       word that is not in the dictionary.
-- [ ] Dictionary as a Bloom filter: 50,000 words in 64 KB (one heap
-      block) at about 1 % false "correct"; as the original Unix `spell`
-      used hashing. No EMS needed.
-- [ ] Misspelled words underlined in red, worked out when a line is
+- [x] Misspelled words marked with a red wave, worked out when a line is
       drawn (the attribute byte is full).
-- [ ] Suggestions: all one-edit variants checked against the filter.
-- [ ] A user dictionary file.
-- [ ] Word lists: SCOWL (English, permissive), igerman98 (German, GPL).
-      The filter is built at build time; the raw lists are not committed.
+- [x] Suggestions: every one-edit variant looked up, the usual slips
+      first, then two-edit words from the neighbouring leaves (F10).
+- [x] A user dictionary file (`CEGWRITE.DIC`) and ignore for the session.
+- [x] Word lists: OpenSpellGEOS EN_GB / EN_US (SCOWL-derived); not
+      committed, `make EN_GB.DCT` takes them from the release.
+- [ ] German (DE_DE.DCT exists): needs accented letters in the text,
+      the glyph sets and the printer fonts first (GEOS character codes in
+      the dictionary).
+- [ ] Hyphenation from the matching `.HYP` file (same format, break
+      positions per word) and a thesaurus from `.THS`.
 
 ## 3. Bigger documents
 

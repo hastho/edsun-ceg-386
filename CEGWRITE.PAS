@@ -16,13 +16,15 @@
          F5 normal  F6 heading 1  F7 heading 2  F8 mono  (paragraph)
          Alt+B bold  Alt+I italic  Alt+C colour  (selection, or
          what you type next)
+         Shift+F7 print preview, F10 spelling, Alt+S spelling on/off
          Esc quit
-  Command line:  CEGWRITE [file] [K=script] [B] [R] [D]
+  Command line:  CEGWRITE [file] [K=script] [S=dictionary] [B] [R] [D]
          file   .CGW document, or any other name as plain text
          K=     play keys from a file: text as typed, [name] for a
                 key: [L] [R] [U] [D] [HOME] [END] [PGUP] [PGDN] [DEL]
                 [BS] [ENTER] [TAB] [ESC] [F1]..[F10] [^A] [^C] [^X]
-                [^V] [AB] [AI] [AC] [AM] [S+] [S-] (shift), [Q] quit
+                [^V] [AB] [AI] [AC] [AM] [AS] [SF7] [S+] [S-] (shift), [Q] quit
+         S=     OpenSpellGEOS dictionary (default EN_GB.DCT; S= none)
          B      benchmark: full redraws and line redraws, then quit
                 and print the times
          R      reference: Pascal glyph blit and encoder (the DOS
@@ -85,7 +87,7 @@ USES
   Crt,
   Dos,
   {$ENDIF}
-  CEGMD, CEGEMS, CEGPRN;
+  CEGMD, CEGEMS, CEGPRN, CEGSPELL;
 
 {$I CEGMODE.INC}
 {$I CEGRASTR.INC}
@@ -167,6 +169,12 @@ CONST
   K_F9 = 256 + 67;  K_F10 = 256 + 68;
   K_ALTG = 256 + 34;
   K_SF7  = 256 + 90;               { Shift+F7: print preview }
+  K_ALTS = 256 + 31;               { Alt+S: spelling on/off }
+  { spelling }
+  DIC_NAME = 'EN_GB.DCT';          { OpenSpellGEOS dictionary }
+  DIC_USER = 'CEGWRITE.DIC';       { the user's own words }
+  UL_C     = 12;                   { the wave under unknown words }
+  MAX_BAD  = 32;                   { marked words in one line }
   { image gamma: the card shows mid greys brighter than the preview
     (CEGMODE notes: about 1.22 x the gamma-encoded value), so on DOS
     the grey ramp is bent by an exponent; black and white stay }
@@ -321,6 +329,15 @@ VAR
   StatK    : STRING;                { name, style, hint mode, message }
   StatInk  : ARRAY[0..BAR_H - 1] OF Boolean;  { rows text ever reached }
   StatS    : ARRAY[0..4] OF STRING[20];
+  { spelling: words to mark in the line being drawn (BadA..BadB-1),
+    the wave's spans and its first row; the beep }
+  SpellOn  : Boolean;
+  DicName  : STRING[79];
+  NBad, UlN, UlRow : Integer;
+  BadA, BadB : ARRAY[0..MAX_BAD - 1] OF Word;
+  UlA, UlB : ARRAY[0..MAX_BAD - 1] OF Integer;
+  BeepN, BeepT : LongInt;
+  Beeping  : Boolean;
   GammaIdx : Integer;              { into GAMMA10; 0 in the preview }
   {$IFDEF FRONTLINUX}
   Vram : ^TVram;                   { preview: the card's memory }
@@ -1214,6 +1231,25 @@ END;
   RowMin..RowMax of each row and is left all zero again; RowBuf holds
   BgCol between rows, so only the span a row's runs touched (3 set-up
   pixels to the left, GAP pixels to the right) is restored. }
+{ the red wave under unknown words: solid pixels in the two rows
+  below the descenders, where the line has no text, so RowBuf holds
+  only the background there and no run of the encoder is touched;
+  Off puts the background back }
+PROCEDURE UlPoke(R : Integer; On : Boolean);
+VAR K, X, Lo, Hi : Integer;
+BEGIN
+  if (UlN = 0) or (R < UlRow) or (R > UlRow + 1) then Exit;
+  Lo := SCR_W;  Hi := -1;
+  if RowMax[R] >= 0 then
+  begin
+    Lo := RowMin[R] - 4;  Hi := RowMax[R] + GAP + 1;
+  end;
+  for K := 0 to UlN - 1 do
+    for X := UlA[K] to UlB[K] do
+      if ((X < Lo) or (X > Hi)) and (((X AND 2) = 0) = (R = UlRow)) then
+        if On then RowBuf[X] := UL_C else RowBuf[X] := BgCol[X];
+END;
+
 PROCEDURE EmitBand(Y, Rows : Integer);
 VAR
   R, S, Last, A, B, Lo, Hi : Integer;
@@ -1226,8 +1262,10 @@ BEGIN
     Show := (Y + R >= ClipLo) and (Y + R <= ClipHi);
     if RowMax[R] < 0 then
     begin
+      UlPoke(R, True);
       if EmitTo <> NIL then Move(RowBuf, EmitTo^[R], SCR_W);
       if Show then PutRow(Y + R, RowBuf);
+      UlPoke(R, False);
     end
     else
     begin
@@ -1244,6 +1282,7 @@ BEGIN
             if B > Hi then B := Hi;
             EncodeSeg(@BCov^[R], A, B, SegF[S], SegB[S], Last);
           end;
+        UlPoke(R, True);
         if EmitTo <> NIL then Move(RowBuf, EmitTo^[R], SCR_W);
         if Show then PutRow(Y + R, RowBuf);
       end;
@@ -1252,6 +1291,7 @@ BEGIN
       Move(BgCol[A], RowBuf[A], Hi - A + 1);
       FillChar(BCov^[R][RowMin[R]], RowMax[R] - RowMin[R] + 1, 0);
       RowMin[R] := SCR_W;  RowMax[R] := -1;
+      UlPoke(R, False);
     end;
   end;
 END;
@@ -1737,6 +1777,102 @@ BEGIN
 END;
 
 { ===============================================================
+  Spelling: the words of the text
+  =============================================================== }
+FUNCTION IsWC(C : Char) : Boolean;           { part of a word }
+BEGIN
+  IsWC := ((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or
+          ((C >= '0') and (C <= '9')) or (C = '''');
+END;
+
+{ the word A..B-1 (no word character on either side): one to mark?
+  Apostrophes around it are dropped (A, B move in).  Not checked, as
+  in most word processors: words with a digit, words in capitals
+  (NASA, EMS), parts of file names and addresses (a dot, @, /, \ or _
+  between it and a letter) and mono text. }
+FUNCTION BadWord(VAR A, B : Word) : Boolean;
+CONST
+  JOIN : SET OF Char = ['.', '@', '/', '\', '_'];
+VAR
+  S : STRING;
+  P : Word;
+  Low : Boolean;
+BEGIN
+  BadWord := False;
+  while (A < B) and (Txt^[A] = '''') do Inc(A);
+  while (B > A) and (Txt^[B - 1] = '''') do Dec(B);
+  if (B <= A) or (B - A > 40) then Exit;
+  if (Att^[A] AND A_CLS) = A_CLS then Exit;
+  Low := False;
+  for P := A to B - 1 do
+  begin
+    if (Txt^[P] >= '0') and (Txt^[P] <= '9') then Exit;
+    if (Txt^[P] >= 'a') and (Txt^[P] <= 'z') then Low := True;
+  end;
+  if not Low and (B - A > 1) then Exit;
+  if (A > 1) and (Txt^[A - 1] IN JOIN) and IsWC(Txt^[A - 2]) then Exit;
+  if (B + 1 < TLen) and (Txt^[B] IN JOIN) and IsWC(Txt^[B + 1]) then Exit;
+  S[0] := Chr(B - A);
+  Move(Txt^[A], S[1], B - A);
+  BadWord := not SpKnown(S);
+END;
+
+{ the words of a line to mark, into BadA/BadB; not the word the
+  cursor is in or at the end of: that one is still being typed }
+PROCEDURE FindBad(VAR L : TLine);
+VAR P, E, A, B : Word;
+BEGIN
+  NBad := 0;
+  if not SpellOn or (L.Len = 0) or (L.Img >= 0) then Exit;
+  P := L.Start;  E := L.Start + L.Len;
+  while (P > 0) and IsWC(Txt^[P]) and IsWC(Txt^[P - 1]) do Dec(P);
+  while P < E do
+    if IsWC(Txt^[P]) then
+    begin
+      A := P;
+      while (P < TLen) and IsWC(Txt^[P]) do Inc(P);
+      B := P;
+      if ((Cur < A) or (Cur > B)) and (NBad < MAX_BAD) then
+        if BadWord(A, B) then
+        begin
+          BadA[NBad] := A;  BadB[NBad] := B;  Inc(NBad);
+        end;
+    end
+    else
+      Inc(P);
+END;
+
+PROCEDURE Beep;
+BEGIN
+  Inc(BeepN);
+  {$IFDEF HARDWARE}
+  if not ScriptOn then
+  begin
+    Sound(880);
+    BeepT := GetTicks;  Beeping := True;
+  end;
+  {$ENDIF}
+END;
+
+{ a word was ended by typing (a space, punctuation, Enter) after
+  position E: beep if it is not known, as 1st Word Plus did }
+PROCEDURE CheckTyped(E : Word);
+VAR A : Word;
+    S : STRING;
+BEGIN
+  if not SpellOn then Exit;
+  A := E;
+  while (A > 0) and IsWC(Txt^[A - 1]) do Dec(A);
+  if (A < E) and BadWord(A, E) then
+  begin
+    Beep;
+    S[0] := Chr(E - A);
+    Move(Txt^[A], S[1], E - A);
+    Msg := 'Not in the dictionary: ' + S + '   F10 suggests';
+  end;
+END;
+
+{ ===============================================================
   Drawing lines
   =============================================================== }
 { row Y of image S: in EMS mapped at physical page 3 (rows never cross
@@ -1809,6 +1945,7 @@ VAR
   Sel : Boolean;
   C : Char;
   A : Byte;
+  BI : Integer;
 BEGIN
   L := Lines^[I];
   if L.Gap > 0 then
@@ -1836,6 +1973,9 @@ BEGIN
   Sel := HasSel;
   if Sel then SelRange(SA, SB);
 
+  FindBad(L);
+  BI := 0;  UlN := 0;
+  UlRow := L.Base + L.Desc;
   Pen := TXT_X0 * 64;
   CurX := -1;
   if L.Len > 0 then
@@ -1856,6 +1996,13 @@ BEGIN
         if Sel and (P >= SA) and (P < SB) then
           FillChar(BgCol[X0], X1 - X0, SEL_C);
         FillChar(FgCol[X0], X1 - X0, A AND 15);
+        while (BI < NBad) and (P >= BadB[BI]) do Inc(BI);
+        if (BI < NBad) and (P >= BadA[BI]) then
+          if (UlN > 0) and (UlB[UlN - 1] >= X0 - 1) then UlB[UlN - 1] := X1 - 1
+          else if UlN < MAX_BAD then
+          begin
+            UlA[UlN] := X0;  UlB[UlN] := X1 - 1;  Inc(UlN);
+          end;
       end;
       if C <> ' ' then PutGlyph(D, G, X0, L.Base, Rows);
       Pen := Pen + G^.Adv;
@@ -1876,6 +2023,7 @@ BEGIN
     FgCol[CurX] := CurAttr AND 15;
   end;
   EmitBand(Y, Rows);
+  UlN := 0;
 END;
 
 { a key name in the status bar }
@@ -1895,7 +2043,7 @@ END;
   while typing. }
 PROCEDURE DrawStatus;
 CONST
-  MAXH = 6;
+  MAXH = 7;
   NF = 5;                          { Col, Ln, Pg, sel, ms }
   FixW : ARRAY[0..NF - 1] OF Integer = (-1, -1, -1, -1, -1);
 VAR
@@ -1963,10 +2111,11 @@ BEGIN
     Hint[0] := KeyTag('F2') + ' save';
     Hint[1] := KeyTag('F3') + ' open';
     Hint[2] := KeyTag('Shift+F7') + ' print';
-    Hint[3] := KeyTag('F4') + ' image';
-    Hint[4] := KeyTag('F5-F8') + ' style';
-    Hint[5] := KeyTag('Alt+B I C') + ' bold italic colour';
-    NH := 6;
+    Hint[3] := KeyTag('F10') + ' spelling';
+    Hint[4] := KeyTag('F4') + ' image';
+    Hint[5] := KeyTag('F5-F8') + ' style';
+    Hint[6] := KeyTag('Alt+B I C') + ' bold italic colour';
+    NH := 7;
   end;
   { positions: the fields from the right edge, the style left of
     them, the hints from after the name }
@@ -2854,6 +3003,7 @@ BEGIN
       else if T = 'P' then K := K_SHOT
       else if T = 'RT' then K := K_RT
       else if T = 'SF7' then K := K_SF7
+      else if T = 'AS' then K := K_ALTS
       else if (Length(T) >= 2) and (T[1] = 'F') then
       begin
         if T = 'F10' then K := K_F10
@@ -2872,6 +3022,14 @@ VAR
   C : Char;
   K : Word;
 BEGIN
+  {$IFDEF HARDWARE}
+  if Beeping then
+  begin
+    while not KeyPressed and (GetTicks - BeepT < 2) do;
+    NoSound;
+    Beeping := False;
+  end;
+  {$ENDIF}
   K := K_NONE;
   if ScriptOn then K := ScriptKey;
   if K = K_NONE then
@@ -2922,7 +3080,7 @@ END;
   =============================================================== }
 PROCEDURE ShowHelp;
 CONST
-  NH = 21;
+  NH = 22;
   HL : ARRAY[0..NH - 1] OF STRING[80] = (
     '^CEGWRITE keys',
     '',
@@ -2935,6 +3093,7 @@ CONST
     '^F3^ open a Markdown (.MD), text or old .CGW document',
     '^F4^ insert a greyscale image (8-bit binary PGM)   ^F9^ repaint',
     '^Shift+F7^ print preview: two A4 pages; there ^P^ prints, ^F^ to a file',
+    '^F10^ spelling: the next unknown word, with suggestions  ^Alt+S^ on/off',
     '',
     '^F5^ normal   ^F6^ heading 1   ^F7^ heading 2   ^F8^ mono',
     '      (for the whole paragraph, or every paragraph in the selection)',
@@ -3547,6 +3706,129 @@ BEGIN
   FullRedraw := True;
 END;
 
+{ ===============================================================
+  Spelling: F10 goes through the unknown words from the cursor on
+  =============================================================== }
+{ the next word to mark from P on (P not inside a word) }
+FUNCTION NextBad(P : Word; VAR A, B : Word) : Boolean;
+BEGIN
+  NextBad := False;
+  while P < TLen do
+    if IsWC(Txt^[P]) then
+    begin
+      A := P;
+      while (P < TLen) and IsWC(Txt^[P]) do Inc(P);
+      B := P;
+      if BadWord(A, B) then
+      begin
+        NextBad := True;  Exit;
+      end;
+    end
+    else
+      Inc(P);
+END;
+
+{ the lines the selection or cursor covers need drawing again }
+PROCEDURE DirtySel;
+BEGIN
+  if (SelA >= 0) and (SelA < Cur) then MarkDirty(LineOf(SelA), LineOf(Cur))
+  else if SelA >= 0 then MarkDirty(LineOf(Cur), LineOf(SelA))
+  else MarkDirty(LineOf(Cur), LineOf(Cur));
+END;
+
+{ each unknown word is selected; its suggestions are in the bar:
+  1..8 take one, A adds the word to the user's dictionary, I ignores
+  it in this session, Space (or any other key) skips it, Esc stops }
+PROCEDURE SpellCheck;
+VAR
+  P, A, B : Word;
+  L : TSpList;
+  N, I : Integer;
+  K : Word;
+  S, W : STRING;
+  NA : ARRAY[0..SP_MAXW - 1] OF Byte;
+  Done, Any : Boolean;
+BEGIN
+  if not SpOk then
+  begin
+    Msg := 'No dictionary (' + DicName + ')';  Exit;
+  end;
+  if not SpellOn then
+  begin
+    SpellOn := True;  FullRedraw := True;
+  end;
+  P := Cur;
+  while (P > 0) and IsWC(Txt^[P - 1]) do Dec(P);
+  Done := False;  Any := False;
+  repeat
+    if not NextBad(P, A, B) then
+    begin
+      if Any then Msg := 'Spelling: no more unknown words'
+      else Msg := 'Spelling: no unknown words after the cursor';
+      Done := True;
+    end
+    else
+    begin
+      Any := True;
+      DirtySel;
+      SelA := A;  Cur := B;  MarkMode := False;
+      EnsureVisible;
+      DirtySel;
+      Redraw;
+      W[0] := Chr(B - A);
+      Move(Txt^[A], W[1], B - A);
+      N := SpSuggest(W, L);
+      S := '~e^' + W + '^~f ';
+      if N = 0 then S := S + '  no suggestions';
+      I := 0;
+      while (I < N) and
+            (UiWidth(S + '  ' + KeyTag(Chr(Ord('1') + I)) + ' ' + L[I]) < 400) do
+      begin
+        S := S + '  ' + KeyTag(Chr(Ord('1') + I)) + ' ' + L[I];
+        Inc(I);
+      end;
+      N := I;
+      DrawBar(STAT_Y, S, KeyTag('A') + ' add  ' + KeyTag('I') + ' ignore  ' +
+              KeyTag('Space') + ' skip  ' + KeyTag('Esc'));
+      K := GetKey;
+      while K = K_SHOT do              { a script's screenshot of the bar }
+      begin
+        InPreview := True;  SaveShot;  InPreview := False;
+        K := GetKey;
+      end;
+      DirtySel;
+      P := B;
+      if (K >= Ord('1')) and (K < Ord('1') + N) then
+      begin
+        S := L[K - Ord('1')];
+        FillChar(NA, SizeOf(NA), Att^[A]);
+        SelA := -1;
+        DeleteAt(A, B - A);
+        if InsertAt(A, S[1], NA, Length(S)) then P := A + Length(S)
+        else P := A;
+        Cur := P;
+      end
+      else if (K = Ord('A')) or (K = Ord('a')) then
+      begin
+        if not SpAdd(W) then Msg := 'Could not add ' + W + ' to ' + DIC_USER;
+        FullRedraw := True;
+      end
+      else if (K = Ord('I')) or (K = Ord('i')) then
+      begin
+        SpIgnore(W);
+        FullRedraw := True;
+      end
+      else if (K = 27) or (K = K_QUIT) then
+      begin
+        Done := True;
+        if K = K_QUIT then Quit := True;
+      end;
+    end;
+  until Done;
+  DirtySel;
+  SelA := -1;
+END;
+
 PROCEDURE MoveTo(P : Word; Ext : Boolean);
 BEGIN
   if Ext then
@@ -3655,7 +3937,11 @@ BEGIN
        end;
     K_DEL: if HasSel then DeleteSel
            else if Cur < TLen then DeleteAt(Cur, 1);
-    13: TypeChar(CH_PARA, CurAttr);
+    13: begin
+          N := TLen;
+          TypeChar(CH_PARA, CurAttr);
+          if TLen > N then CheckTyped(Cur - 1);
+        end;
     9: begin
          DeleteSel;
          for I := 0 to 3 do
@@ -3691,6 +3977,15 @@ BEGIN
     K_F7: SetStyle(2);
     K_F8: SetStyle(3);
     K_SF7: Preview;
+    K_F10: SpellCheck;
+    K_ALTS: if not SpOk then Msg := 'No dictionary (' + DicName + ')'
+            else
+            begin
+              SpellOn := not SpellOn;
+              FullRedraw := True;
+              if SpellOn then Msg := 'Spelling on: unknown words marked'
+              else Msg := 'Spelling off';
+            end;
     K_F9: begin
             ForgetScreen;
             StatOk := False;
@@ -3706,7 +4001,12 @@ BEGIN
                      IntStr(GAMMA10[GammaIdx] MOD 10) + '  (Alt+G)';
             end;
   else
-    if (K >= 32) and (K <= 126) then TypeChar(Chr(K), CurAttr);
+    if (K >= 32) and (K <= 126) then
+    begin
+      N := TLen;
+      TypeChar(Chr(K), CurAttr);
+      if (TLen > N) and not IsWC(Chr(K)) then CheckTyped(Cur - 1);
+    end;
   end;
   if not KeepGoal then GoalX := -1;
   StyleKey := (K = K_ALTB) or (K = K_ALTI) or (K = K_ALTC) or
@@ -3909,6 +4209,8 @@ BEGIN
   DoBench := False;  DoDump := False;  UsePascal := False;
   UseEms := True;
   ScriptOn := False;  FileArg := '';
+  DicName := DIC_NAME;  BeepN := 0;  Beeping := False;
+  NBad := 0;  UlN := 0;  UlRow := 0;
   {$IFDEF HARDWARE}
   GammaIdx := 2;                     { 1.6 }
   {$ELSE}
@@ -3922,6 +4224,7 @@ BEGIN
     else if UpStr(Arg) = 'D' then DoDump := True
     else if UpStr(Arg) = 'E' then UseEms := False
     else if UpStr(Copy(Arg, 1, 2)) = 'K=' then LoadScript(Copy(Arg, 3, 79))
+    else if UpStr(Copy(Arg, 1, 2)) = 'S=' then DicName := Copy(Arg, 3, 79)
     else if (Length(Arg) = 2) and (UpCase(Arg[1]) = 'G') and
             (Arg[2] >= '0') and (Arg[2] < Chr(Ord('0') + NGAMMA)) then
       GammaIdx := Ord(Arg[2]) - Ord('0')
@@ -3950,6 +4253,14 @@ BEGIN
   GlyphEms;
   LoadSets;
   BuildCodeTab;
+  { the dictionary: its leaves go to EMS after the glyphs }
+  SpellOn := False;
+  if DicName <> '' then
+    if SpOpen(DicName, UseEms) then
+    begin
+      SpellOn := True;
+      if SpUserOpen(DIC_USER) then;
+    end;
 
 {$IFDEF HARDWARE}
   CheckBreak := False;               { Ctrl+C is copy }
@@ -4074,6 +4385,9 @@ BEGIN
     if VerifyBad > 0 then Write(' (first bad: ', VerifyFirst, ')');
     WriteLn;
     WriteLn('window rebases (full redraws while scrolling): ', Rebases);
+    if SpOk then
+      WriteLn('spelling: ', SpChecks, ' words checked, ', SpProbes,
+              ' lookups, ', SpReads, ' leaves read, ', BeepN, ' beeps');
   end;
   if RtN > 0 then
   begin

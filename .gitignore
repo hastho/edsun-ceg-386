@@ -69,3 +69,9 @@ CEGWRITE.VRM
 *.TPU
 RT.MD
 
+
+# CEGWRITE spelling: dictionaries come from OpenSpellGEOS, the user's
+# own word list is personal
+*.DCT
+CEGWRITE.DIC
+SPTEST

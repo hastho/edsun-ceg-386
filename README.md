@@ -240,6 +240,8 @@ without any surviving copy of the original Panacea DLD to reference.
 | `CEGEMS.PAS` | LIM EMS for CEGWRITE: glyph sets and images in expanded memory (unit) |
 | `CEGPRN.PAS` | PCL 5 output for CEGWRITE: soft font download, dithered raster images, LPT1 / NetWare capture (unit) |
 | `MKPCL.PY` | Renders CEGWRITE's 300 dpi printer fonts (PCL soft fonts) into `CEGWRITE.PCF` |
+| `CEGSPELL.PAS` | Spelling for CEGWRITE from an OpenSpellGEOS dictionary (`.DCT`), read in place, leaves cached in EMS (unit) |
+| `SPTEST.PAS`, `SPTEST.PY` | Check CEGSPELL against a word list; the Python version reads the dictionary independently |
 | `CEGWRITE-IDEAS.md` | Ideas for CEGWRITE as a "what if, 1991" word processor |
 | `MKGLYPH.PY` | Pre-renders hinted grey glyphs with FreeType into `CEGGLYPH.FNT` (and `CEGWRITE.FNT` with `wp`) |
 | `MKIMAGE.PY` | Ray traces the greyscale sample image `SPHERES.PGM` |
@@ -496,6 +498,38 @@ asked to flush the capture (INT 21h AH=DFh), so the job is queued at once
 rather than at the capture timeout; without NetWare, DOS ignores that call.
 F in the preview writes the same bytes to a file, for `COPY /B DOC.PCL LPT1`.
 
+**Spelling.** As in 1st Word Plus, a word that is not in the dictionary
+beeps the moment it is finished (by a space, punctuation or Enter), and the
+status bar names it. Unknown words also get a red wave under them. The word
+the cursor is in is left alone while it is being typed. F10 goes
+through the unknown words from the cursor on. Each one is selected, and the
+bar offers up to eight corrections: 1–8 takes one, A adds the word to the
+user's dictionary (`CEGWRITE.DIC`, plain text), I ignores it for the
+session, Space skips it, Esc stops. Alt+S turns the marks and the beep off
+and on. As in Word, words in capitals (EMS, NASA), words with digits
+(386DX), parts of file names and addresses (`CEGWRITE.PAS`) and mono text
+are not checked. A capitalised word matches a lower-case entry (The,
+THE), but "london" does not match London.
+
+The dictionary is an OpenSpellGEOS `.DCT` file (OLX1 format, from the
+PC/GEOS spelling library): `EN_GB.DCT` holds 108,778 words in 790 sorted
+1 KB leaves of front-coded keys, behind a sparse index of each leaf's first
+key. CEGWRITE reads it in place, as the GEOS library does. The index keys stay
+in the heap (about 7 KB), so each word needs one binary search and at most
+one leaf. Four leaves are cached in the heap, and with EMS every leaf read
+from disk is kept in EMS too (50 pages), so a leaf comes from disk only once.
+The last 256 answers are kept, so repeated words cost nothing; scrolling
+through the 74-check script asked the dictionary for 2,500 of 15,434 words.
+Suggestions try every word one edit away, the usual slips first: two letters
+swapped, a doubled letter, a wrong vowel, a neighbouring key (QWERTY and
+QWERTZ), a missing letter, a missing space, one letter too many, then any
+other letter. After those come the words two edits away among the
+neighbouring leaves. The dictionary is not in this repository:
+`make EN_GB.DCT` (or `EN_US.DCT`) takes it from an OpenSpellGEOS release
+(`OPENSPELL=../OpenSpellGEOS`); its word lists keep their own licences (see
+NOTICES.TXT there). `S=EN_US.DCT` picks another dictionary, and `S=` none.
+The text is ASCII, so other languages have to wait for accented letters.
+
 **Documents are Markdown.** F2 saves and F3 opens. A `.MD` name means
 Markdown, any other name means plain text, and old `.CGW` files still
 open. The subset written:
@@ -624,11 +658,20 @@ preview screens and the PCL file are byte-identical between DOS and the
 preview build. A small Python renderer of the PCL subset, which was not
 committed, showed the pages as they should print.
 
-**Command line:** `CEGWRITE [file] [K=script] [B] [R] [D] [E] [G0-G3]`. `B`
+The spelling test (`dos/SPELL.KEY` with `dos/SPELL.MD`, 6 checks) types a
+wrong word (one beep), then F10 skips one word, ignores one, replaces one
+from the list and adds one to `CEGWRITE.DIC`. It also switches the marks off
+and on. The dumps are byte-identical between DOS (leaves in EMS) and the
+preview (leaves from disk). `SPTEST EN_GB.DCT W.TXT [E]` prints the
+verdict and the suggestions for a word list. Its output on DOS, with EMS and
+without, is identical to that of the preview and of `SPTEST.PY`, which
+reads the dictionary in Python.
+
+**Command line:** `CEGWRITE [file] [K=script] [S=dictionary] [B] [R] [D] [E] [G0-G3]`. `B`
 prints the timings, the free heap and the EMS use (`CEGWRITE B > BENCH.TXT`);
 `E` leaves EMS alone. Build with `tpc /M CEGWRITE.PAS` (it compiles the units
-`CEGMD`, `CEGEMS` and `CEGPRN` too). Copy `CEGWRITE.FNT`, `CEGWRITE.PCF`
-and `SPHERES.PGM` next to `CEGWRITE.EXE`.
+`CEGMD`, `CEGEMS`, `CEGPRN` and `CEGSPELL` too). Copy `CEGWRITE.FNT`,
+`CEGWRITE.PCF`, `SPHERES.PGM` and `EN_GB.DCT` next to `CEGWRITE.EXE`.
 
 ### COPPER and WALKER — showcase scenes
 
