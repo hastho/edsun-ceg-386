@@ -238,6 +238,9 @@ without any surviving copy of the original Panacea DLD to reference.
 | `CEGWRITE.PAS` | Word processor at 640×480: hinted anti-aliased text in 4 styles × bold/italic × 16 colours, greyscale images, assembly inner loops |
 | `CEGMD.PAS` | CEGWRITE's document format, a Markdown subset (unit) |
 | `CEGEMS.PAS` | LIM EMS for CEGWRITE: glyph sets and images in expanded memory (unit) |
+| `CEGPRN.PAS` | PCL 5 output for CEGWRITE: soft font download, dithered raster images, LPT1 / NetWare capture (unit) |
+| `MKPCL.PY` | Renders CEGWRITE's 300 dpi printer fonts (PCL soft fonts) into `CEGWRITE.PCF` |
+| `CEGWRITE-IDEAS.md` | Ideas for CEGWRITE as a "what if, 1991" word processor |
 | `MKGLYPH.PY` | Pre-renders hinted grey glyphs with FreeType into `CEGGLYPH.FNT` (and `CEGWRITE.FNT` with `wp`) |
 | `MKIMAGE.PY` | Ray traces the greyscale sample image `SPHERES.PGM` |
 | `SVGADIAG.PAS` | DOS: register dump + test grid for a video mode, register overrides (WD90C00 diagnosis) |
@@ -458,6 +461,41 @@ file name, F1 for help, then a message or the keys that fit the situation
 On the right are the style being typed, line and column. The numbers have
 fixed fields, so nothing moves while typing. F1 shows the keys.
 
+**Pages.** The page is A4 at 75 dpi: on screen the white sheet is 620 px
+wide, so one screen pixel is exactly 4 dots of a 300 dpi laser printer. The
+12.5 pt body text is 13 px on screen and 52 dots on paper. Margins are
+18.3 mm left and right (the text column stays 512 px) and 20 mm top and
+bottom, which leaves 759 px for text on each page. Lines are never split.
+Pagination runs after each change, from the page that changed until a page
+starts where it did before. In the edit view a page break is a band of
+desk between the two sheets (8 px), as WordPerfect's draft view drew a
+dashed line, and the status bar shows the page (Pg).
+
+**Print preview.** Shift+F7 (WordPerfect's print key) shows two A4 pages
+side by side at half size. Each page is rendered row by row at screen size,
+with black text from the same glyphs, and reduced 2:1 in linear light into
+the grey ramp, so it needs no CEG encoding at all. Images are decoded from
+their encoded rows. PgUp and PgDn turn the pages, P prints to LPT1, F prints
+to a file, Esc returns.
+
+**Printing.** Output is PCL 5 for the HP LaserJet. The test page printed correctly on
+a LaserJet 5MP behind a NetWare capture, with the left margin at the
+expected 18 mm. `MKPCL.PY` renders DejaVu with FreeType at four times the screen
+size, black and white and hinted, as PCL bitmap soft fonts (`CEGWRITE.PCF`,
+16 sets, 383 KB). A job downloads only the sets the document uses. Before
+each glyph is sent, its delta X is set to the screen advance (1/64 px =
+1/4 quarter dot), so the printer spaces every word exactly as the screen
+does, and each word is placed at its screen position. Lines break and end
+as on screen. Coloured text prints black, as in WordPerfect. Images are sent as
+150 dpi raster graphics: each screen pixel becomes 2×2 dots, error diffused
+(Floyd–Steinberg, serpentine) in linear light. The job starts with PJL
+`ENTER LANGUAGE=PCL`, sets A4 portrait, no top margin and no perforation
+skip, and ends with a reset. On DOS, LPT1 is opened through DOS in raw mode,
+so a NetWare `CAPTURE` of LPT1 sees the job. At the end the NetWare shell is
+asked to flush the capture (INT 21h AH=DFh), so the job is queued at once
+rather than at the capture timeout; without NetWare, DOS ignores that call.
+F in the preview writes the same bytes to a file, for `COPY /B DOC.PCL LPT1`.
+
 **Documents are Markdown.** F2 saves and F3 opens. A `.MD` name means
 Markdown, any other name means plain text, and old `.CGW` files still
 open. The subset written:
@@ -541,8 +579,10 @@ white and the 16 text colours stay unchanged.
   the draw time change, just those fields are rendered, and they are
   encoded into their slots of the stored rows. Fields are at least 10 px
   apart, and the encoder carries no state across 5 empty pixels, so the
-  result is byte for byte what a full encode gives. Only the chunks
-  around the slots are checksummed.
+  result is byte for byte what a full encode gives. Only the span
+  from the first changed slot to the last is encoded and checksummed,
+  only rows that text has reached are touched, and the hints are not
+  measured again while the name, style and situation stay the same.
 - A line that is drawn only because part of it scrolled into view emits
   only those rows.
 - Glyph coverage is added a whole glyph at a time. Overlapping glyphs may
@@ -577,11 +617,18 @@ byte-identical, and so are the saved files. The script is `dos/TEST.KEY`; on the
 386, `CEGWRITE K=TEST.KEY > VERIFY.TXT` runs the same 74 checks against the real
 VRAM (it saves `T2.CGW`).
 
+The page test (`dos/PAGES.KEY` with `dos/PAGES.MD`, 10 checks) opens a
+3-page document. It turns the pages in the preview, prints to `DOC.PCL`, and
+types across a page break so that lines move to the next page and back. The
+preview screens and the PCL file are byte-identical between DOS and the
+preview build. A small Python renderer of the PCL subset, which was not
+committed, showed the pages as they should print.
+
 **Command line:** `CEGWRITE [file] [K=script] [B] [R] [D] [E] [G0-G3]`. `B`
 prints the timings, the free heap and the EMS use (`CEGWRITE B > BENCH.TXT`);
 `E` leaves EMS alone. Build with `tpc /M CEGWRITE.PAS` (it compiles the units
-`CEGMD` and `CEGEMS` too). Copy `CEGWRITE.FNT` and `SPHERES.PGM` next to
-`CEGWRITE.EXE`.
+`CEGMD`, `CEGEMS` and `CEGPRN` too). Copy `CEGWRITE.FNT`, `CEGWRITE.PCF`
+and `SPHERES.PGM` next to `CEGWRITE.EXE`.
 
 ### COPPER and WALKER — showcase scenes
 
