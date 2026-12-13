@@ -236,6 +236,8 @@ without any surviving copy of the original Panacea DLD to reference.
 | `HELIT.PAS` | Helicopter sprite over the hardware-scrolled CEG landscape (heli-rescue groundwork) |
 | `CEGTX640.PAS` | Hinted anti-aliased text at 640×480×256: 16 colours, any pair per word, 32-step Mode D blends |
 | `CEGWRITE.PAS` | Word processor at 640×480: hinted anti-aliased text in 4 styles × bold/italic × 16 colours, greyscale images, assembly inner loops |
+| `CEGMD.PAS` | CEGWRITE's document format, a Markdown subset (unit) |
+| `CEGEMS.PAS` | LIM EMS for CEGWRITE: glyph sets and images in expanded memory (unit) |
 | `MKGLYPH.PY` | Pre-renders hinted grey glyphs with FreeType into `CEGGLYPH.FNT` (and `CEGWRITE.FNT` with `wp`) |
 | `MKIMAGE.PY` | Ray traces the greyscale sample image `SPHERES.PGM` |
 | `SVGADIAG.PAS` | DOS: register dump + test grid for a video mode, register overrides (WD90C00 diagnosis) |
@@ -484,6 +486,24 @@ and compares every character, its style and the image names.
 welcome page and checks three round trips (3 of 3 equal). The DOS and
 preview copies of the saved file are byte-identical.
 
+**Memory.** With an EMS driver (EMM386 or a memory board), all glyph
+sets get one EMS handle (192 KB) and are read into it when first used.
+No set crosses more than one page boundary. Physical pages 0–2 show a
+48 KB window of the sets, and any set inside the window is used without
+a call to the driver. The status bar's two sets and the body text come
+first, so typing plain text maps no pages. CEGEMS also remembers what
+each physical page holds and skips maps that are already there. With
+EMM386 the program runs in V86 mode, so each INT 67h traps to EMM386's
+ring 0 monitor, which rewrites page table entries and flushes the TLB. Their advance widths
+(190 bytes a set) stay in the heap, so measuring text never maps EMS.
+Each image gets its own handle, with rows laid out so that none crosses
+a page, and is read row by row through physical page 3. With EMS an
+image can be 512×400 and there are 8 image slots. Without EMS (or with
+`E` on the command line) everything goes into the heap as before:
+images up to 64,000 pixels, shrunk by whole factors. Handles are freed
+at exit, even after a run-time error (`CEGEMS.PAS`). In DOSBox-X the
+free heap grows from 226 to 326 KB.
+
 **Greyscale images.** F4 inserts an 8-bit binary PGM. Palette entries 16–190
 hold a grey ramp, and `CegEncodeRange` (CEGRASTR) writes each image row once,
 at load time, as runs of two neighbouring ramp entries plus blend codes. Lines
@@ -517,6 +537,14 @@ white and the 16 text colours stay unchanged.
   behind it. Checksums are kept per VRAM row (modulo 462), so the rows
   that stay in view keep theirs. An earlier version scrolled by reading
   rows back from VRAM and took 786 ms per line on the 386.
+- The status bar keeps its 18 encoded rows. When only Ln, Col, sel or
+  the draw time change, just those fields are rendered, and they are
+  encoded into their slots of the stored rows. Fields are at least 10 px
+  apart, and the encoder carries no state across 5 empty pixels, so the
+  result is byte for byte what a full encode gives. Only the chunks
+  around the slots are checksummed.
+- A line that is drawn only because part of it scrolled into view emits
+  only those rows.
 - Glyph coverage is added a whole glyph at a time. Overlapping glyphs may
   sum above 32; the code table covers every byte.
 - Each band row remembers the span it covers, so empty rows and the empty
@@ -543,15 +571,17 @@ saves and reopens a document. A second script (`dos/SCROLL.KEY`, 73
 checks) scrolls line by line through the whole document and back, pages,
 types new lines at the bottom of the window and joins them again, and
 jumps to both ends. It includes 5 rebases. Each check also compares the
-CRTC start address read back from the card. All 74 pass in the preview and in DOSBox-X's
+CRTC start address read back from the card, and the status bar. All 74 pass in the preview and in DOSBox-X's
 Paradise emulation. The DOS dumps (assembly and Pascal) and the preview's are
 byte-identical, and so are the saved files. The script is `dos/TEST.KEY`; on the
 386, `CEGWRITE K=TEST.KEY > VERIFY.TXT` runs the same 74 checks against the real
 VRAM (it saves `T2.CGW`).
 
-**Command line:** `CEGWRITE [file] [K=script] [B] [R] [D]`. `B` prints the
-timings and the free heap (`CEGWRITE B > BENCH.TXT`). Copy `CEGWRITE.FNT` and
-`SPHERES.PGM` next to `CEGWRITE.EXE`.
+**Command line:** `CEGWRITE [file] [K=script] [B] [R] [D] [E] [G0-G3]`. `B`
+prints the timings, the free heap and the EMS use (`CEGWRITE B > BENCH.TXT`);
+`E` leaves EMS alone. Build with `tpc /M CEGWRITE.PAS` (it compiles the units
+`CEGMD` and `CEGEMS` too). Copy `CEGWRITE.FNT` and `SPHERES.PGM` next to
+`CEGWRITE.EXE`.
 
 ### COPPER and WALKER — showcase scenes
 
