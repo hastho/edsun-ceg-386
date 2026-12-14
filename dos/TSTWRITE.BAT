@@ -1,0 +1,339 @@
+@echo off
+rem TSTWRITE.BAT - every CEGWRITE validation test in one run, for the 386
+rem
+rem   TSTWRITE      all tests; printing goes to files only, no paper
+rem   TSTWRITE P    no tests: print TST\DE.MD, one page, to LPT1 (PCL)
+rem   TSTWRITE PS   the same page as PostScript
+rem   TSTWRITE 9    the same page to the 9-pin on LPT1, 120 dpi
+rem   TSTWRITE 9H   ... 240 dpi
+rem
+rem Run it in the CEGWRITE directory: CEGWRITE.EXE, CEGWRITE.OVR,
+rem CEGWRITE.FNT, CEGWRITE.PCF, EN_GB.DCT/.HYP/.THS, DE_DE.DCT/.HYP/
+rem .THS, SPHERES.PGM, BIG.MD and the TST directory (test scripts
+rem and documents).  The tests run inside TST; the report is
+rem TST\TSTWRITE.TXT.  Every "x of y" line must have x = y, and the
+rem two RF jobs must compare equal.  The long-document tests take
+rem the longest.  The written files stay in TST for comparing with
+rem the references on Linux.  EMSTEST.EXE (tpc /M EMSTEST.PAS), if
+rem it is there, runs first.
+
+if not exist CEGWRITE.EXE goto nofile
+if not exist CEGWRITE.OVR goto nofile
+if not exist CEGWRITE.FNT goto nofile
+if not exist CEGWRITE.PCF goto nofile
+if not exist TST\T2.KEY goto nofile
+if not exist TST\BIG.PGM goto nofile
+for %%f in (ALL.KEY BF.KEY BIG.KEY C1.KEY C2.KEY DE.KEY DEH.KEY E.KEY) do if not exist TST\%%f echo TST\%%f is missing
+for %%f in (ALL.KEY BF.KEY BIG.KEY C1.KEY C2.KEY DE.KEY DEH.KEY E.KEY) do if not exist TST\%%f goto nofile
+for %%f in (ESC.KEY FIND.KEY GR.KEY GROW.KEY HYT.KEY J.KEY L.KEY MS.KEY) do if not exist TST\%%f echo TST\%%f is missing
+for %%f in (ESC.KEY FIND.KEY GR.KEY GROW.KEY HYT.KEY J.KEY L.KEY MS.KEY) do if not exist TST\%%f goto nofile
+for %%f in (N.KEY PAGES.KEY PG.KEY PRN.KEY PSI.KEY QUIT.KEY RF1.KEY) do if not exist TST\%%f echo TST\%%f is missing
+for %%f in (N.KEY PAGES.KEY PG.KEY PRN.KEY PSI.KEY QUIT.KEY RF1.KEY) do if not exist TST\%%f goto nofile
+for %%f in (RF2.KEY RV.KEY SPELL.KEY T2.KEY T3.KEY T4.KEY T7.KEY T8.KEY) do if not exist TST\%%f echo TST\%%f is missing
+for %%f in (RF2.KEY RV.KEY SPELL.KEY T2.KEY T3.KEY T4.KEY T7.KEY T8.KEY) do if not exist TST\%%f goto nofile
+for %%f in (T9.KEY TB.KEY TH2.KEY U.KEY UL.KEY) do if not exist TST\%%f echo TST\%%f is missing
+for %%f in (T9.KEY TB.KEY TH2.KEY U.KEY UL.KEY) do if not exist TST\%%f goto nofile
+for %%f in (CEGWRITE.FNT CEGWRITE.PCF SPHERES.PGM BIG.MD) do copy %%f TST > NUL
+for %%f in (EN_GB.DCT EN_GB.HYP EN_GB.THS DE_DE.DCT DE_DE.HYP DE_DE.THS) do if not exist TST\%%f copy %%f TST > NUL
+cd TST
+if "%1"=="P" goto prpcl
+if "%1"=="p" goto prpcl
+if "%1"=="PS" goto prps
+if "%1"=="ps" goto prps
+if "%1"=="Ps" goto prps
+if "%1"=="9" goto pr9
+if "%1"=="9H" goto pr9h
+if "%1"=="9h" goto pr9h
+if not "%1"=="" goto usage
+
+rem remove what earlier runs wrote
+if exist CEGWRITE.DIC del CEGWRITE.DIC
+if exist CEGWRITE.SW? del CEGWRITE.SW?
+if exist CEGWRITE.PPM del CEGWRITE.PPM
+if exist V*.TXT del V*.TXT
+if exist *.CGW del *.CGW
+if exist *.PCL del *.PCL
+if exist *.PS del *.PS
+if exist *.ESC del *.ESC
+if exist NEWT.MD del NEWT.MD
+if exist SPELL2.MD del SPELL2.MD
+if exist T4.MD del T4.MD
+if exist RF.MD del RF.MD
+if exist AD.MD del AD.MD
+if exist BIG2.MD del BIG2.MD
+if exist TSTWRITE.TXT del TSTWRITE.TXT
+if exist FCRF.TXT del FCRF.TXT
+if exist P0.MD del P0.MD
+if exist BIG3.MD del BIG3.MD
+if exist GROW.MD del GROW.MD
+if exist FIND.MD del FIND.MD
+if exist BIGF.MD del BIGF.MD
+if exist U1.MD del U1.MD
+if exist U2.MD del U2.MD
+if exist U3.MD del U3.MD
+if exist U4.MD del U4.MD
+if exist U5.MD del U5.MD
+if exist U6.MD del U6.MD
+if exist U7.MD del U7.MD
+if exist U8.MD del U8.MD
+if exist L2.MD del L2.MD
+if exist E2.MD del E2.MD
+if exist NUM2.MD del NUM2.MD
+if exist J2.MD del J2.MD
+if exist PG2.MD del PG2.MD
+if exist UL2.MD del UL2.MD
+if exist TB2.MD del TB2.MD
+if exist AB.MD del AB.MD
+if exist AU.MD del AU.MD
+if exist BC.MD del BC.MD
+if exist HYT2.MD del HYT2.MD
+if exist TH2.MD del TH2.MD
+if exist GR2.MD del GR2.MD
+if exist DE2.MD del DE2.MD
+if exist DEH2.MD del DEH2.MD
+if exist DE2.TXT del DE2.TXT
+
+echo CEGWRITE tests > TSTWRITE.TXT
+ver >> TSTWRITE.TXT
+mem >> TSTWRITE.TXT
+echo === EMSTEST: the EMS calls of the document store, all must be ok >> TSTWRITE.TXT
+if exist ..\EMSTEST.EXE ..\EMSTEST >> TSTWRITE.TXT
+
+echo test 1 of 35: T2 K=T2.KEY
+..\CEGWRITE K=T2.KEY > V2.TXT
+echo === T2: CEGWRITE K=T2.KEY >> TSTWRITE.TXT
+type V2.TXT >> TSTWRITE.TXT
+
+echo test 2 of 35: T3 K=T3.KEY
+..\CEGWRITE K=T3.KEY > V3.TXT
+echo === T3: CEGWRITE K=T3.KEY >> TSTWRITE.TXT
+type V3.TXT >> TSTWRITE.TXT
+
+echo test 3 of 35: T4 K=T4.KEY
+..\CEGWRITE K=T4.KEY > V4.TXT
+echo === T4: CEGWRITE K=T4.KEY >> TSTWRITE.TXT
+type V4.TXT >> TSTWRITE.TXT
+
+echo test 4 of 35: V7 K=T7.KEY
+..\CEGWRITE K=T7.KEY > V7.TXT
+echo === V7: CEGWRITE K=T7.KEY >> TSTWRITE.TXT
+type V7.TXT >> TSTWRITE.TXT
+
+echo test 5 of 35: T8 TPAGE.MD K=T8.KEY
+..\CEGWRITE TPAGE.MD K=T8.KEY > V8.TXT
+echo === T8: CEGWRITE TPAGE.MD K=T8.KEY >> TSTWRITE.TXT
+type V8.TXT >> TSTWRITE.TXT
+
+echo test 6 of 35: T9 TPAGE.MD K=T9.KEY
+..\CEGWRITE TPAGE.MD K=T9.KEY > V9.TXT
+echo === T9: CEGWRITE TPAGE.MD K=T9.KEY >> TSTWRITE.TXT
+type V9.TXT >> TSTWRITE.TXT
+
+echo test 7 of 35: PG PAGES.MD K=PAGES.KEY
+..\CEGWRITE PAGES.MD K=PAGES.KEY > VP.TXT
+copy DOC.PCL PG.PCL > NUL
+echo === PG: CEGWRITE PAGES.MD K=PAGES.KEY >> TSTWRITE.TXT
+type VP.TXT >> TSTWRITE.TXT
+
+echo test 8 of 35: SP SPELL.MD K=SPELL.KEY
+..\CEGWRITE SPELL.MD K=SPELL.KEY > VS.TXT
+echo === SP: CEGWRITE SPELL.MD K=SPELL.KEY >> TSTWRITE.TXT
+type VS.TXT >> TSTWRITE.TXT
+
+echo test 9 of 35: BIG BIG.MD K=BIG.KEY
+..\CEGWRITE BIG.MD K=BIG.KEY > VB.TXT
+copy DOC.PCL BIG.PCL > NUL
+echo === BIG: CEGWRITE BIG.MD K=BIG.KEY >> TSTWRITE.TXT
+type VB.TXT >> TSTWRITE.TXT
+
+echo test 10 of 35: GROW PAGES.MD K=GROW.KEY
+..\CEGWRITE PAGES.MD K=GROW.KEY > VG.TXT
+echo === GROW: CEGWRITE PAGES.MD K=GROW.KEY >> TSTWRITE.TXT
+type VG.TXT >> TSTWRITE.TXT
+
+echo test 11 of 35: FIND PAGES.MD K=FIND.KEY
+..\CEGWRITE PAGES.MD K=FIND.KEY > VF.TXT
+echo === FIND: CEGWRITE PAGES.MD K=FIND.KEY >> TSTWRITE.TXT
+type VF.TXT >> TSTWRITE.TXT
+
+echo test 12 of 35: UNDO PAGES.MD K=U.KEY
+..\CEGWRITE PAGES.MD K=U.KEY > VU.TXT
+echo === UNDO: CEGWRITE PAGES.MD K=U.KEY >> TSTWRITE.TXT
+type VU.TXT >> TSTWRITE.TXT
+
+echo test 13 of 35: BF BIG.MD K=BF.KEY
+..\CEGWRITE BIG.MD K=BF.KEY > VBF.TXT
+echo === BF: CEGWRITE BIG.MD K=BF.KEY >> TSTWRITE.TXT
+type VBF.TXT >> TSTWRITE.TXT
+
+echo test 14 of 35: LISTS LISTS.MD K=L.KEY
+..\CEGWRITE LISTS.MD K=L.KEY > VL.TXT
+echo === LISTS: CEGWRITE LISTS.MD K=L.KEY >> TSTWRITE.TXT
+type VL.TXT >> TSTWRITE.TXT
+
+echo test 15 of 35: EDIT EMPTY.MD K=E.KEY
+..\CEGWRITE EMPTY.MD K=E.KEY > VE.TXT
+copy DOC.PCL EDIT.PCL > NUL
+echo === EDIT: CEGWRITE EMPTY.MD K=E.KEY >> TSTWRITE.TXT
+type VE.TXT >> TSTWRITE.TXT
+
+echo test 16 of 35: NUM NUM.MD K=N.KEY
+..\CEGWRITE NUM.MD K=N.KEY > VN.TXT
+copy DOC.PCL NUM.PCL > NUL
+echo === NUM: CEGWRITE NUM.MD K=N.KEY >> TSTWRITE.TXT
+type VN.TXT >> TSTWRITE.TXT
+
+echo test 17 of 35: JUST BIG.MD K=J.KEY
+..\CEGWRITE BIG.MD K=J.KEY > VJ.TXT
+copy DOC.PCL JUST.PCL > NUL
+echo === JUST: CEGWRITE BIG.MD K=J.KEY >> TSTWRITE.TXT
+type VJ.TXT >> TSTWRITE.TXT
+
+echo test 18 of 35: PGSET PAGES.MD K=PG.KEY
+..\CEGWRITE PAGES.MD K=PG.KEY > VPS.TXT
+copy DOC.PCL PGSET.PCL > NUL
+echo === PGSET: CEGWRITE PAGES.MD K=PG.KEY >> TSTWRITE.TXT
+type VPS.TXT >> TSTWRITE.TXT
+
+echo test 19 of 35: RF BIG.MD K=RF1.KEY
+..\CEGWRITE BIG.MD K=RF1.KEY > VRF.TXT
+copy DOC.PCL RF.PCL > NUL
+echo === RF: CEGWRITE BIG.MD K=RF1.KEY >> TSTWRITE.TXT
+type VRF.TXT >> TSTWRITE.TXT
+
+echo test 20 of 35: RF2 RF.MD K=RF2.KEY
+..\CEGWRITE RF.MD K=RF2.KEY > VRG.TXT
+copy DOC.PCL RF2.PCL > NUL
+echo === RF2: CEGWRITE RF.MD K=RF2.KEY >> TSTWRITE.TXT
+type VRG.TXT >> TSTWRITE.TXT
+
+echo test 21 of 35: UL PAGES.MD K=UL.KEY
+..\CEGWRITE PAGES.MD K=UL.KEY > VUL.TXT
+copy DOC.PCL UL.PCL > NUL
+echo === UL: CEGWRITE PAGES.MD K=UL.KEY >> TSTWRITE.TXT
+type VUL.TXT >> TSTWRITE.TXT
+
+echo test 22 of 35: RV BIG.MD K=RV.KEY
+..\CEGWRITE BIG.MD K=RV.KEY > VRV.TXT
+echo === RV: CEGWRITE BIG.MD K=RV.KEY >> TSTWRITE.TXT
+type VRV.TXT >> TSTWRITE.TXT
+
+echo test 23 of 35: TB NEWT.MD K=TB.KEY
+..\CEGWRITE NEWT.MD K=TB.KEY > VTB.TXT
+copy DOC.PCL TB.PCL > NUL
+echo === TB: CEGWRITE NEWT.MD K=TB.KEY >> TSTWRITE.TXT
+type VTB.TXT >> TSTWRITE.TXT
+
+echo test 24 of 35: MS K=MS.KEY
+..\CEGWRITE K=MS.KEY > VMS.TXT
+echo === MS: CEGWRITE K=MS.KEY >> TSTWRITE.TXT
+type VMS.TXT >> TSTWRITE.TXT
+
+echo test 25 of 35: BIGW BIG.MD K=BIG.KEY W
+..\CEGWRITE BIG.MD K=BIG.KEY W > VW.TXT
+echo === BIGW: CEGWRITE BIG.MD K=BIG.KEY W >> TSTWRITE.TXT
+type VW.TXT >> TSTWRITE.TXT
+
+echo test 26 of 35: ALL BIG.MD K=ALL.KEY
+..\CEGWRITE BIG.MD K=ALL.KEY > VALL.TXT
+echo === ALL: CEGWRITE BIG.MD K=ALL.KEY >> TSTWRITE.TXT
+type VALL.TXT >> TSTWRITE.TXT
+
+echo test 27 of 35: VC1 BIG.MD K=C1.KEY
+..\CEGWRITE BIG.MD K=C1.KEY > VC1.TXT
+echo === VC1: CEGWRITE BIG.MD K=C1.KEY >> TSTWRITE.TXT
+type VC1.TXT >> TSTWRITE.TXT
+
+echo test 28 of 35: CGW B.CGW K=C2.KEY
+..\CEGWRITE B.CGW K=C2.KEY > VC2.TXT
+echo === CGW: CEGWRITE B.CGW K=C2.KEY >> TSTWRITE.TXT
+type VC2.TXT >> TSTWRITE.TXT
+
+echo test 29 of 35: HYT HYT.MD K=HYT.KEY
+..\CEGWRITE HYT.MD K=HYT.KEY > VHY.TXT
+copy DOC.PCL HYT.PCL > NUL
+echo === HYT: CEGWRITE HYT.MD K=HYT.KEY >> TSTWRITE.TXT
+type VHY.TXT >> TSTWRITE.TXT
+
+echo test 30 of 35: TH TH.MD K=TH2.KEY
+..\CEGWRITE TH.MD K=TH2.KEY > VTH.TXT
+echo === TH: CEGWRITE TH.MD K=TH2.KEY >> TSTWRITE.TXT
+type VTH.TXT >> TSTWRITE.TXT
+
+echo test 31 of 35: GR GR.MD K=GR.KEY
+..\CEGWRITE GR.MD K=GR.KEY > VGR.TXT
+copy DOC.PCL GR.PCL > NUL
+echo === GR: CEGWRITE GR.MD K=GR.KEY >> TSTWRITE.TXT
+type VGR.TXT >> TSTWRITE.TXT
+
+echo test 32 of 35: PSI PSI.MD K=PSI.KEY
+..\CEGWRITE PSI.MD K=PSI.KEY > VPI.TXT
+copy DOC.PCL PSI.PCL > NUL
+copy DOC.PS PSI.PS > NUL
+echo === PSI: CEGWRITE PSI.MD K=PSI.KEY >> TSTWRITE.TXT
+type VPI.TXT >> TSTWRITE.TXT
+
+echo test 33 of 35: ESC PSI.MD K=ESC.KEY 9H
+..\CEGWRITE PSI.MD K=ESC.KEY 9H > VES.TXT
+copy DOC.ESC ESC.ESC > NUL
+echo === ESC: CEGWRITE PSI.MD K=ESC.KEY 9H >> TSTWRITE.TXT
+type VES.TXT >> TSTWRITE.TXT
+
+echo test 34 of 35: DE DE.MD K=DE.KEY
+..\CEGWRITE DE.MD K=DE.KEY > VDE.TXT
+copy DOC.PCL DE.PCL > NUL
+copy DOC.PS DE.PS > NUL
+copy DOC.ESC DE.ESC > NUL
+echo === DE: CEGWRITE DE.MD K=DE.KEY >> TSTWRITE.TXT
+type VDE.TXT >> TSTWRITE.TXT
+
+echo test 35 of 35: DEH DEH.MD K=DEH.KEY S=DE_DE.DCT
+..\CEGWRITE DEH.MD K=DEH.KEY S=DE_DE.DCT > VDH.TXT
+copy DOC.PCL DEH.PCL > NUL
+echo === DEH: CEGWRITE DEH.MD K=DEH.KEY S=DE_DE.DCT >> TSTWRITE.TXT
+type VDH.TXT >> TSTWRITE.TXT
+
+echo startup times
+echo === startup times: the welcome page, then BIG.MD >> TSTWRITE.TXT
+..\CEGWRITE K=QUIT.KEY T >> TSTWRITE.TXT
+..\CEGWRITE BIG.MD K=QUIT.KEY T >> TSTWRITE.TXT
+
+echo === RF.PCL and RF2.PCL (must be equal) >> TSTWRITE.TXT
+dir RF*.PCL | find "PCL" >> TSTWRITE.TXT
+fc /b RF.PCL RF2.PCL > FCRF.TXT
+echo (the byte compare is in FCRF.TXT) >> TSTWRITE.TXT
+echo === swap file test (must name the swap file) >> TSTWRITE.TXT
+find "swap file" VW.TXT >> TSTWRITE.TXT
+echo === summary: every "x of y" must have x = y >> TSTWRITE.TXT
+for %%f in (V*.TXT) do find "equal" %%f >> TSTWRITE.TXT
+cd ..
+echo Done: see TST\TSTWRITE.TXT
+goto end
+
+:prpcl
+echo Printing one page (DE.MD) to LPT1
+..\CEGWRITE DE.MD K=PRN.KEY
+cd ..
+goto end
+:prps
+echo Printing one page (DE.MD) to LPT1 PS
+..\CEGWRITE DE.MD K=PRN.KEY PS
+cd ..
+goto end
+:pr9
+echo Printing one page (DE.MD) to LPT1 9
+..\CEGWRITE DE.MD K=PRN.KEY 9
+cd ..
+goto end
+:pr9h
+echo Printing one page (DE.MD) to LPT1 9H
+..\CEGWRITE DE.MD K=PRN.KEY 9H
+cd ..
+goto end
+:usage
+cd ..
+echo Usage: TSTWRITE [P / PS / 9 / 9H]
+goto end
+:nofile
+echo CEGWRITE.EXE, .OVR, .FNT, .PCF and TST\ (BIG.PGM, every .KEY) needed here
+:end

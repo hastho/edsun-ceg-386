@@ -52,6 +52,9 @@ VAR
   SpLeaves : Word;
   SpLang   : STRING[8];
   SpReads, SpProbes, SpChecks : LongInt;   { statistics }
+  HyOk     : Boolean;              { a hyphenation file is open }
+  HyReads  : LongInt;
+  ThOk     : Boolean;              { a thesaurus file is open }
 
 FUNCTION SpOpen(Name : STRING; UseEms : Boolean) : Boolean;
 FUNCTION SpUserOpen(Name : STRING) : Boolean;
@@ -59,6 +62,11 @@ FUNCTION SpKnown(W : STRING) : Boolean;
 FUNCTION SpSuggest(W : STRING; VAR L : TSpList) : Integer;
 PROCEDURE SpIgnore(W : STRING);
 FUNCTION SpAdd(W : STRING) : Boolean;
+FUNCTION HyOpen(Name : STRING; UseEms : Boolean) : Boolean;
+FUNCTION HyBreaks(W : STRING; VAR B : STRING) : Boolean;
+FUNCTION ThOpen(Name : STRING) : Boolean;
+FUNCTION ThLookup(W : STRING; VAR B; Max : Word; VAR N : Word) : Boolean;
+FUNCTION SpFromGeos(S : STRING) : STRING;
 
 IMPLEMENTATION
 
@@ -88,18 +96,28 @@ TYPE
   TMemos = ARRAY[0..NMEMO - 1] OF TMemo;
   PMemos = ^TMemos;
 
+  { an open OLX1 file: .DCT (spelling) or .HYP (hyphenation) }
+  TOlx = RECORD
+    F        : FILE;
+    LeafOfs  : LongInt;
+    Leaves   : Word;
+    Words    : LongInt;
+    Lang     : STRING[8];
+    IdxOfs   : PWords;             { leaf -> its first key in IdxKeys }
+    IdxKeys  : PBytes;             { length byte + key, for each leaf }
+    IdxSize  : Word;
+    LC       : ARRAY[0..NLC - 1] OF PLeaf;
+    LCId     : ARRAY[0..NLC - 1] OF LongInt;
+    LCAge    : ARRAY[0..NLC - 1] OF LongInt;
+    Clock    : LongInt;
+    Ems      : Boolean;
+    EH       : Word;
+    EHave    : PBytes;             { a bit per leaf: in EMS }
+    Reads    : LongInt;
+  END;
+
 VAR
-  F        : FILE;
-  LeafOfs  : LongInt;
-  IdxOfs   : PWords;               { leaf -> its first key in IdxKeys }
-  IdxKeys  : PBytes;               { length byte + key, for each leaf }
-  IdxSize  : Word;
-  LC       : ARRAY[0..NLC - 1] OF PLeaf;
-  LCId     : ARRAY[0..NLC - 1] OF LongInt;
-  LCAge    : ARRAY[0..NLC - 1] OF LongInt;
-  Clock    : LongInt;
-  EH       : Word;
-  EHave    : PBytes;               { a bit per leaf: in EMS }
+  Dct, Hyp : TOlx;
   Memo     : PMemos;
   UB       : PBytes;               { [next u16][kind][len][bytes] }
   UUsed    : Word;
@@ -108,21 +126,88 @@ VAR
   OpenOnce : Boolean;
 
 { ---------------------------------------------------------------
-  case
+  the GEOS character set of the dictionaries (Mac Roman, but for a
+  few codes) and the Latin-1 of the text; case in GEOS
   --------------------------------------------------------------- }
+CONST
+  L1_GEOS : ARRAY[$A0..$FF] OF Byte = (
+    202, 193, 162, 163, 219, 180, 0, 164, 172, 169, 187, 199, 194, 0, 168, 248,
+    161, 177, 0, 0, 171, 181, 166, 225, 252, 0, 188, 200, 0, 0, 0, 192,
+    203, 231, 229, 204, 128, 129, 174, 130, 233, 131, 230, 232, 237, 234, 235, 236,
+    0, 132, 241, 238, 239, 205, 133, 0, 175, 244, 242, 243, 134, 223, 0, 167,
+    136, 135, 137, 139, 138, 140, 190, 141, 143, 142, 144, 145, 147, 146, 148, 149,
+    0, 150, 152, 151, 153, 155, 154, 214, 191, 157, 156, 158, 159, 222, 0, 216);
+VAR
+  ToG, FromG, GLo, GUp : ARRAY[Char] OF Char;
+
+PROCEDURE CaseInit;
+VAR
+  I : Integer;
+  U, L : Char;
+BEGIN
+  for I := 0 to 255 do
+  begin
+    ToG[Chr(I)] := Chr(I);  FromG[Chr(I)] := Chr(I);
+    GLo[Chr(I)] := Chr(I);  GUp[Chr(I)] := Chr(I);
+  end;
+  for I := $A0 to $FF do
+  begin
+    if L1_GEOS[I] <> 0 then
+    begin
+      ToG[Chr(I)] := Chr(L1_GEOS[I]);  FromG[Chr(L1_GEOS[I])] := Chr(I);
+    end
+    else ToG[Chr(I)] := '?';
+  end;
+  { capitals and their small letters: A..Z, and Latin-1 C0..DE }
+  for I := 0 to 62 do
+  begin
+    if I < 26 then U := Chr(Ord('A') + I) else U := Chr($C0 + I - 26);
+    if (U <> #$D7) and (U <= #$DE) then
+    begin
+      L := Chr(Ord(U) + 32);
+      if (ToG[U] <> '?') and (ToG[L] <> '?') then
+      begin
+        GLo[ToG[U]] := ToG[L];  GUp[ToG[L]] := ToG[U];
+      end;
+    end;
+  end;
+END;
+
+FUNCTION ToGeos(S : STRING) : STRING;
+VAR I : Integer;
+BEGIN
+  for I := 1 to Length(S) do S[I] := ToG[S[I]];
+  ToGeos := S;
+END;
+
+FUNCTION SpFromGeos(S : STRING) : STRING;
+VAR I : Integer;
+BEGIN
+  for I := 1 to Length(S) do S[I] := FromG[S[I]];
+  SpFromGeos := S;
+END;
+
+FUNCTION IsUp(C : Char) : Boolean;
+BEGIN
+  IsUp := GLo[C] <> C;
+END;
+
+FUNCTION IsLo(C : Char) : Boolean;
+BEGIN
+  IsLo := GUp[C] <> C;
+END;
+
 FUNCTION Lower(S : STRING) : STRING;
 VAR I : Integer;
 BEGIN
-  for I := 1 to Length(S) do
-    if (S[I] >= 'A') and (S[I] <= 'Z') then S[I] := Chr(Ord(S[I]) + 32);
+  for I := 1 to Length(S) do S[I] := GLo[S[I]];
   Lower := S;
 END;
 
 FUNCTION Title(S : STRING) : STRING;
 BEGIN
   S := Lower(S);
-  if (Length(S) > 0) and (S[1] >= 'a') and (S[1] <= 'z') then
-    S[1] := Chr(Ord(S[1]) - 32);
+  if Length(S) > 0 then S[1] := GUp[S[1]];
   Title := S;
 END;
 
@@ -131,7 +216,7 @@ VAR I : Integer;
 BEGIN
   HasUpper := False;
   for I := From to Length(S) do
-    if (S[I] >= 'A') and (S[I] <= 'Z') then
+    if IsUp(S[I]) then
     begin
       HasUpper := True;  Exit;
     end;
@@ -142,7 +227,7 @@ VAR I : Integer;
 BEGIN
   HasLower := False;
   for I := 1 to Length(S) do
-    if (S[I] >= 'a') and (S[I] <= 'z') then
+    if IsLo(S[I]) then
     begin
       HasLower := True;  Exit;
     end;
@@ -151,8 +236,7 @@ END;
 { first letter a capital, no other capital }
 FUNCTION IsTitle(VAR S : STRING) : Boolean;
 BEGIN
-  IsTitle := (Length(S) > 0) and (S[1] >= 'A') and (S[1] <= 'Z') and
-             not HasUpper(S, 2);
+  IsTitle := (Length(S) > 0) and IsUp(S[1]) and not HasUpper(S, 2);
 END;
 
 FUNCTION IsCaps(VAR S : STRING) : Boolean;
@@ -170,14 +254,14 @@ BEGIN
             (LongInt(T[O + 2]) SHL 16) OR (LongInt(T[O + 3]) SHL 24);
 END;
 
-FUNCTION ReadAt(Pos : LongInt; VAR B; N : Word) : Boolean;
+FUNCTION ReadAt(VAR D : TOlx; Pos : LongInt; VAR B; N : Word) : Boolean;
 VAR Got : Word;
 BEGIN
   {$I-}
-  Seek(F, Pos);
+  Seek(D.F, Pos);
   if IOResult = 0 then
   begin
-    BlockRead(F, B, N, Got);
+    BlockRead(D.F, B, N, Got);
     ReadAt := (IOResult = 0) and (Got = N);
   end
   else
@@ -185,36 +269,38 @@ BEGIN
   {$I+}
 END;
 
-FUNCTION IdxKey(I : Word) : TSpWord;
+FUNCTION IdxKey(VAR D : TOlx; I : Word) : TSpWord;
 VAR S : TSpWord;
 BEGIN
-  Move(IdxKeys^[IdxOfs^[I]], S, IdxKeys^[IdxOfs^[I]] + 1);
+  with D do Move(IdxKeys^[IdxOfs^[I]], S, IdxKeys^[IdxOfs^[I]] + 1);
   IdxKey := S;
 END;
 
 { the leaf that would hold K: the last whose first key is <= K }
-FUNCTION FindLeaf(VAR K : STRING) : Integer;
+FUNCTION FindLeaf(VAR D : TOlx; VAR K : STRING) : Integer;
 VAR Lo, Hi, Mid : Integer;
 BEGIN
-  Lo := 0;  Hi := SpLeaves - 1;
-  if (SpLeaves = 0) or (K < IdxKey(0)) then
+  Lo := 0;  Hi := D.Leaves - 1;
+  if (D.Leaves = 0) or (K < IdxKey(D, 0)) then
   begin
     FindLeaf := -1;  Exit;
   end;
   while Lo < Hi do
   begin
     Mid := (Lo + Hi + 1) DIV 2;
-    if IdxKey(Mid) <= K then Lo := Mid else Hi := Mid - 1;
+    if IdxKey(D, Mid) <= K then Lo := Mid else Hi := Mid - 1;
   end;
   FindLeaf := Lo;
 END;
 
-FUNCTION GetLeaf(I : Integer) : PLeaf;
+FUNCTION GetLeaf(VAR D : TOlx; I : Integer) : PLeaf;
 VAR
   S, V : Integer;
   Ok : Boolean;
 BEGIN
   GetLeaf := NIL;
+  with D do
+  begin
   Inc(Clock);
   V := 0;
   for S := 0 to NLC - 1 do
@@ -228,7 +314,7 @@ BEGIN
     if LCAge[S] < LCAge[V] then V := S;
   end;
   LCId[V] := -1;
-  if SpEms and ((EHave^[I SHR 3] AND (1 SHL (I AND 7))) <> 0) and
+  if Ems and ((EHave^[I SHR 3] AND (1 SHL (I AND 7))) <> 0) and
      EmsMap(EH, EMS_PHYS, I DIV LEAVES_PER_PAGE) then
   begin
     Move(EmsPtr(EMS_PHYS, (I MOD LEAVES_PER_PAGE) * LEAF)^, LC[V]^, LEAF);
@@ -236,9 +322,9 @@ BEGIN
   end
   else
   begin
-    Ok := ReadAt(LeafOfs + LongInt(I) * LEAF, LC[V]^, LEAF);
-    Inc(SpReads);
-    if Ok and SpEms and EmsMap(EH, EMS_PHYS, I DIV LEAVES_PER_PAGE) then
+    Ok := ReadAt(D, LeafOfs + LongInt(I) * LEAF, LC[V]^, LEAF);
+    Inc(Reads);
+    if Ok and Ems and EmsMap(EH, EMS_PHYS, I DIV LEAVES_PER_PAGE) then
     begin
       Move(LC[V]^, EmsPtr(EMS_PHYS, (I MOD LEAVES_PER_PAGE) * LEAF)^, LEAF);
       EHave^[I SHR 3] := EHave^[I SHR 3] OR (1 SHL (I AND 7));
@@ -249,15 +335,18 @@ BEGIN
     LCId[V] := I;  LCAge[V] := Clock;
     GetLeaf := LC[V];
   end;
+  end;
 END;
 
-{ the value of K in leaf L, 0 if K is not there }
-FUNCTION LeafFind(L : PLeaf; VAR K : STRING) : Byte;
+{ K in leaf L: where its value starts and how long it is; a value of
+  more than 96 bytes is in the blob area, and VP is where its 4-byte
+  file position is }
+FUNCTION LeafVal(L : PLeaf; VAR K : STRING; VAR VP, VN : Word) : Boolean;
 VAR
   Key : TSpWord;
   P, N, R, SP, SL, VL : Word;
 BEGIN
-  LeafFind := 0;
+  LeafVal := False;
   N := L^[2] OR (Word(L^[3]) SHL 8);
   P := 4;  Key := '';
   for R := 1 to N do
@@ -270,7 +359,12 @@ BEGIN
     Key[0] := Chr(SP + SL);
     if Key >= K then
     begin
-      if (Key = K) and (VL > 0) then LeafFind := L^[P + 4 + SL];
+      if (Key = K) and ((VL <= 96) and (P + 4 + SL + VL <= LEAF) or
+         (VL > 96) and (P + 8 + SL <= LEAF)) then
+      begin
+        VP := P + 4 + SL;  VN := VL;
+        LeafVal := True;
+      end;
       Exit;
     end;
     if VL > 96 then VL := 4;
@@ -278,21 +372,34 @@ BEGIN
   end;
 END;
 
-FUNCTION Lookup(VAR K : STRING) : Byte;
-VAR
-  I : Integer;
-  L : PLeaf;
+{ the leaf of D that holds K, NIL if none }
+FUNCTION LeafOf(VAR D : TOlx; VAR K : STRING) : PLeaf;
+VAR I : Integer;
 BEGIN
-  Lookup := 0;
+  LeafOf := NIL;
   if (Length(K) = 0) or (Length(K) > SP_MAXW) then Exit;
-  Inc(SpProbes);
-  I := FindLeaf(K);
-  if I < 0 then Exit;
-  L := GetLeaf(I);
-  if L <> NIL then Lookup := LeafFind(L, K);
+  I := FindLeaf(D, K);
+  if I >= 0 then LeafOf := GetLeaf(D, I);
 END;
 
-FUNCTION SpOpen(Name : STRING; UseEms : Boolean) : Boolean;
+{ the value of K in the dictionary (1 or 2), 0 if K is not there }
+FUNCTION Lookup(VAR K : STRING) : Byte;
+VAR
+  L : PLeaf;
+  VP, VN : Word;
+BEGIN
+  Lookup := 0;
+  Inc(SpProbes);
+  L := LeafOf(Dct, K);
+  if (L <> NIL) and LeafVal(L, K, VP, VN) then
+    if (VN > 0) and (VN <= 96) then Lookup := L^[VP];
+  SpReads := Dct.Reads;
+END;
+
+{ open an OLX1 file: the header, the index keys into the heap, four
+  leaves cached in the heap, and with EMS every leaf once read }
+FUNCTION OlxOpen(VAR D : TOlx; Name : STRING; Kind : Byte;
+                 UseEms : Boolean) : Boolean;
 VAR
   H : ARRAY[0..63] OF Byte;
   Buf : PBytes;
@@ -301,75 +408,64 @@ VAR
   Total : LongInt;
   Ok : Boolean;
 BEGIN
-  SpOpen := False;
-  SpOk := False;  SpEms := False;
-  SpReads := 0;  SpProbes := 0;  SpChecks := 0;
-  if not OpenOnce then
-  begin
-    OpenOnce := True;
-    for I := 0 to NLC - 1 do New(LC[I]);
-    New(Memo);
-    GetMem(UB, UBUF);
-    UUsed := 0;
-    for I := 0 to NUHEAD - 1 do UHead[I] := $FFFF;
-  end;
+  OlxOpen := False;
+  D.Ems := False;  D.Reads := 0;  D.Clock := 0;
   for I := 0 to NLC - 1 do
   begin
-    LCId[I] := -1;  LCAge[I] := 0;
+    D.LCId[I] := -1;  D.LCAge[I] := 0;
   end;
-  Clock := 0;
-  FillChar(Memo^, SizeOf(TMemos), 0);
-  Assign(F, Name);
+  Assign(D.F, Name);
   {$I-}
   FileMode := 0;
-  Reset(F, 1);
+  Reset(D.F, 1);
   FileMode := 2;
   {$I+}
   if IOResult <> 0 then Exit;
-  if not ReadAt(0, H, 64) or (H[0] <> Ord('O')) or (H[1] <> Ord('L')) or
-     (H[2] <> Ord('X')) or (H[3] <> Ord('1')) or (H[4] <> 1) or
+  if not ReadAt(D, 0, H, 64) or (H[0] <> Ord('O')) or (H[1] <> Ord('L')) or
+     (H[2] <> Ord('X')) or (H[3] <> Ord('1')) or (H[4] <> Kind) or
+     (H[5] <> 1) or
      (RdLong(H, 8) AND $FFFF <> 64) or
      (RdLong(H, 8) SHR 16 <> LEAF) or (RdLong(H, 20) <> 64) or
      (RdLong(H, 16) > 32000) then
   begin
-    Close(F);  Exit;
+    Close(D.F);  Exit;
   end;
-  SpWords := RdLong(H, 12);
-  SpLeaves := Word(RdLong(H, 16));
-  LeafOfs := RdLong(H, 24);
-  SpLang := '';
+  D.Words := RdLong(H, 12);
+  D.Leaves := Word(RdLong(H, 16));
+  D.LeafOfs := RdLong(H, 24);
+  D.Lang := '';
   I := 36;
   while (I < 44) and (H[I] <> 0) do
   begin
-    SpLang := SpLang + Chr(H[I]);  Inc(I);
+    D.Lang := D.Lang + Chr(H[I]);  Inc(I);
   end;
   { the index: count the key bytes, then keep them }
   Chunk := 60;                       { entries per read }
   GetMem(Buf, Chunk * 65);
   Total := 0;  Ok := True;
-  GetMem(IdxOfs, SpLeaves * 2);
+  GetMem(D.IdxOfs, D.Leaves * 2);
   for Pass := 1 to 2 do
   begin
     if Pass = 2 then
     begin
-      IdxSize := Word(Total);
-      GetMem(IdxKeys, IdxSize);
+      D.IdxSize := Word(Total);
+      GetMem(D.IdxKeys, D.IdxSize);
       Total := 0;
     end;
     I := 0;
-    while Ok and (I < SpLeaves) do
+    while Ok and (I < D.Leaves) do
     begin
-      N := SpLeaves - I;
+      N := D.Leaves - I;
       if N > Chunk then N := Chunk;
-      Ok := ReadAt(64 + LongInt(I) * 65, Buf^, N * 65);
+      Ok := ReadAt(D, 64 + LongInt(I) * 65, Buf^, N * 65);
       if Ok then
         for J := 0 to N - 1 do
         begin
           if (Buf^[J * 65] = 0) or (Buf^[J * 65] > SP_MAXW) then Ok := False
           else if Pass = 2 then
           begin
-            IdxOfs^[I + J] := Word(Total);
-            Move(Buf^[J * 65], IdxKeys^[Total], Buf^[J * 65] + 1);
+            D.IdxOfs^[I + J] := Word(Total);
+            Move(Buf^[J * 65], D.IdxKeys^[Total], Buf^[J * 65] + 1);
           end;
           Total := Total + Buf^[J * 65] + 1;
         end;
@@ -379,23 +475,139 @@ BEGIN
     if not Ok then
     begin
       FreeMem(Buf, Chunk * 65);
-      FreeMem(IdxOfs, SpLeaves * 2);
-      if Pass = 2 then FreeMem(IdxKeys, IdxSize);
-      Close(F);
+      FreeMem(D.IdxOfs, D.Leaves * 2);
+      if Pass = 2 then FreeMem(D.IdxKeys, D.IdxSize);
+      Close(D.F);
       Exit;
     end;
   end;
   FreeMem(Buf, Chunk * 65);
+  for I := 0 to NLC - 1 do New(D.LC[I]);
   { EMS: room for every leaf, filled as they are read }
   if UseEms and EmsOk and
-     EmsAlloc((SpLeaves + LEAVES_PER_PAGE - 1) DIV LEAVES_PER_PAGE, EH) then
+     EmsAlloc((D.Leaves + LEAVES_PER_PAGE - 1) DIV LEAVES_PER_PAGE, D.EH) then
   begin
-    SpEms := True;
-    GetMem(EHave, (SpLeaves + 7) DIV 8);
-    FillChar(EHave^, (SpLeaves + 7) DIV 8, 0);
+    D.Ems := True;
+    GetMem(D.EHave, (D.Leaves + 7) DIV 8);
+    FillChar(D.EHave^, (D.Leaves + 7) DIV 8, 0);
   end;
+  OlxOpen := True;
+END;
+
+FUNCTION SpOpen(Name : STRING; UseEms : Boolean) : Boolean;
+VAR I : Integer;
+BEGIN
+  SpOpen := SpOk;
+  if SpOk then Exit;                 { once per run }
+  SpEms := False;
+  SpReads := 0;  SpProbes := 0;  SpChecks := 0;
+  if not OpenOnce then
+  begin
+    OpenOnce := True;
+    New(Memo);
+    GetMem(UB, UBUF);
+    UUsed := 0;
+    for I := 0 to NUHEAD - 1 do UHead[I] := $FFFF;
+  end;
+  FillChar(Memo^, SizeOf(TMemos), 0);
+  if not OlxOpen(Dct, Name, 1, UseEms) then Exit;
+  SpWords := Dct.Words;  SpLeaves := Dct.Leaves;  SpLang := Dct.Lang;
+  SpEms := Dct.Ems;
   SpOk := True;
   SpOpen := True;
+END;
+
+{ ---------------------------------------------------------------
+  hyphenation: the .HYP file of the same release; a word's value is
+  its break positions, one byte each (a break after that many
+  letters).  The last answers are kept.
+  --------------------------------------------------------------- }
+CONST
+  NHMEMO = 32;
+TYPE
+  THMemo = RECORD
+    W : STRING[23];
+    B : STRING[11];
+  END;
+VAR
+  HMemo : ARRAY[0..NHMEMO - 1] OF THMemo;
+  HNext : Integer;
+
+FUNCTION HyOpen(Name : STRING; UseEms : Boolean) : Boolean;
+VAR I : Integer;
+BEGIN
+  HyOpen := HyOk;
+  if HyOk then Exit;
+  for I := 0 to NHMEMO - 1 do HMemo[I].W := '';
+  HNext := 0;
+  HyOk := OlxOpen(Hyp, Name, 3, UseEms);
+  HyOpen := HyOk;
+END;
+
+{ ---------------------------------------------------------------
+  thesaurus: the .THS file; a headword's value is its meanings, each
+  a part of speech, a label and synonyms (read by the caller)
+  --------------------------------------------------------------- }
+VAR
+  Ths : TOlx;
+
+FUNCTION ThOpen(Name : STRING) : Boolean;
+BEGIN
+  if not ThOk then ThOk := OlxOpen(Ths, Name, 2, False);
+  ThOpen := ThOk;
+END;
+
+FUNCTION ThLookup(W : STRING; VAR B; Max : Word; VAR N : Word) : Boolean;
+VAR
+  K : TSpWord;
+  L : PLeaf;
+  VP, VN : Word;
+BEGIN
+  ThLookup := False;
+  N := 0;
+  if not ThOk or (Length(W) = 0) or (Length(W) > SP_MAXW) then Exit;
+  K := Lower(ToGeos(W));
+  L := LeafOf(Ths, K);
+  if (L = NIL) or not LeafVal(L, K, VP, VN) or (VN = 0) then Exit;
+  if VN > Max then VN := Max;
+  if VN <= 96 then Move(L^[VP], B, VN)
+  else if not ReadAt(Ths, RdLong(L^, VP), B, VN) then Exit;
+  N := VN;
+  ThLookup := True;
+END;
+
+FUNCTION HyBreaks(W : STRING; VAR B : STRING) : Boolean;
+VAR
+  K : TSpWord;
+  L : PLeaf;
+  VP, VN, I : Word;
+BEGIN
+  B := '';
+  HyBreaks := False;
+  if not HyOk or (Length(W) < 4) or (Length(W) > SP_MAXW) then Exit;
+  K := Lower(ToGeos(W));
+  if Length(K) <= 23 then
+    for I := 0 to NHMEMO - 1 do
+      if HMemo[I].W = K then
+      begin
+        B := HMemo[I].B;
+        HyBreaks := B <> '';
+        Exit;
+      end;
+  L := LeafOf(Hyp, K);
+  if (L <> NIL) and LeafVal(L, K, VP, VN) and (VN <= 96) then
+  begin
+    if VN > 11 then VN := 11;
+    B[0] := Chr(VN);
+    Move(L^[VP], B[1], VN);
+  end;
+  HyReads := Hyp.Reads;
+  if Length(K) <= 23 then
+  begin
+    HMemo[HNext].W := K;  HMemo[HNext].B := B;
+    HNext := (HNext + 1) MOD NHMEMO;
+  end;
+  HyBreaks := B <> '';
 END;
 
 { ---------------------------------------------------------------
@@ -466,6 +678,7 @@ BEGIN
     ReadLn(T, S);
     while (Length(S) > 0) and (S[Length(S)] <= ' ') do
       Delete(S, Length(S), 1);
+    S := ToGeos(S);
     if S <> '' then
       if UAdd(S, 1) then;
   end;
@@ -475,14 +688,18 @@ END;
 
 PROCEDURE SpIgnore(W : STRING);
 BEGIN
+  W := ToGeos(W);
   if UAdd(W, 0) then;
 END;
 
 FUNCTION SpAdd(W : STRING) : Boolean;
-VAR T : Text;
+VAR
+  T : Text;
+  S : STRING;
 BEGIN
   SpAdd := False;
-  if not UAdd(W, 1) then Exit;
+  S := ToGeos(W);                  { the file keeps the text's Latin-1 }
+  if not UAdd(S, 1) then Exit;
   if UName = '' then Exit;
   Assign(T, UName);
   {$I-}
@@ -526,6 +743,7 @@ VAR
 BEGIN
   SpKnown := True;
   if not SpOk or (Length(W) = 0) or (Length(W) > SP_MAXW) then Exit;
+  W := ToGeos(W);
   Inc(SpChecks);
   H := 0;
   for I := 1 to Length(W) do H := (H * 7 + Ord(W[I])) AND $FFF;
@@ -559,6 +777,19 @@ BEGIN
     if SugL^[I] = S then Exit;
   SugL^[SugN] := S;
   Inc(SugN);
+END;
+
+{ GEOS umlaut or sharp s for a typed pair, else #0 }
+FUNCTION Umlaut(A, B : Char) : Char;
+BEGIN
+  Umlaut := #0;
+  if B = 'e' then
+    case A of
+      'a': Umlaut := #138;
+      'o': Umlaut := #154;
+      'u': Umlaut := #159;
+    end
+  else if (A = 's') and (B = 's') then Umlaut := #167;
 END;
 
 { V, in lower case: is it a word, and in which form? }
@@ -619,7 +850,7 @@ END;
 
 FUNCTION SpSuggest(W : STRING; VAR L : TSpList) : Integer;
 CONST
-  ALPHA : STRING[27] = 'abcdefghijklmnopqrstuvwxyz''';
+  ALPHA : STRING[31] = 'abcdefghijklmnopqrstuvwxyz'#138#154#159#167'''';   { GEOS a o u umlaut, sharp s }
   VOWELS : STRING[6] = 'aeiouy';
   { neighbouring keys, QWERTY and QWERTZ together }
   NEAR : ARRAY[0..25] OF STRING[8] = (
@@ -628,8 +859,8 @@ CONST
     'ol', 'wa', 'etdf', 'awedxzy', 'ryfgz', 'yijhz', 'cfgb', 'qeas',
     'zsdcy', 'tughasx', 'asxtugh');
 VAR
-  B, V, K : TSpWord;
-  I, C, N, D, Pass, LI, Leaf0 : Integer;
+  B, V, K, T : TSpWord;
+  I, C, N, D, Pass, LI, Leaf0, NU : Integer;
   Lf : PLeaf;
   P, R, Cnt, SP, SL, VL : Word;
   Ch : Char;
@@ -637,15 +868,37 @@ BEGIN
   SugN := 0;  SugL := @L;
   SpSuggest := 0;
   if not SpOk or (Length(W) = 0) or (Length(W) >= SP_MAXW) then Exit;
-  SugCaps := (W[1] >= 'A') and (W[1] <= 'Z');
+  W := ToGeos(W);
+  SugCaps := IsUp(W[1]);
   B := Lower(W);
   N := Length(B);
   { the same letters in another case: London, NASA }
   V := Title(B);
   if (V <> W) and (Lookup(V) = 2) then Offer(V);
   V := B;
-  for I := 1 to N do V[I] := UpCase(V[I]);
+  for I := 1 to N do V[I] := GUp[V[I]];
   if (V <> W) and (Lookup(V) > 0) then Offer(V);
+  { ae oe ue ss for an umlaut or sharp s (German typewriter spelling):
+    each one alone, then all of them }
+  V := B;  NU := 0;
+  for I := N - 1 downto 1 do
+  begin
+    Ch := Umlaut(B[I], B[I + 1]);
+    if Ch <> #0 then
+    begin
+      T := B;  Delete(T, I, 1);  T[I] := Ch;
+      Probe(T);
+      K := Title(T);
+      if not SugCaps and (Lookup(K) = 2) then Offer(K);
+      Delete(V, I, 1);  V[I] := Ch;  Inc(NU);
+    end;
+  end;
+  if NU > 1 then
+  begin
+    Probe(V);
+    K := Title(V);
+      if not SugCaps and (Lookup(K) = 2) then Offer(K);
+  end;
   { one edit away, the usual slips first }
   for I := 1 to N - 1 do                       { two letters swapped }
     if B[I] <> B[I + 1] then
@@ -713,13 +966,13 @@ BEGIN
         Probe(V);
       end;
   { two edits away: the words around it in the dictionary }
-  Leaf0 := FindLeaf(B);
+  Leaf0 := FindLeaf(Dct, B);
   if Leaf0 < 0 then Leaf0 := 0;
   for Pass := 1 to 2 do
     for LI := Leaf0 - 1 to Leaf0 + 1 do
       if (LI >= 0) and (LI < SpLeaves) and (SugN < SP_MAXSUG) then
       begin
-        Lf := GetLeaf(LI);
+        Lf := GetLeaf(Dct, LI);
         if Lf <> NIL then
         begin
           Cnt := Lf^[2] OR (Word(Lf^[3]) SHL 8);
@@ -754,9 +1007,12 @@ BEGIN
           end;
         end;
       end;
+  for I := 0 to SugN - 1 do L[I] := SpFromGeos(L[I]);
   SpSuggest := SugN;
 END;
 
 BEGIN
   SpOk := False;  SpEms := False;  OpenOnce := False;  UName := '';
+  HyOk := False;  HyReads := 0;  ThOk := False;
+  CaseInit;
 END.

@@ -10,6 +10,11 @@
     EmsFree(H)        give them back
     EmsMap(H, P, L)   logical page L of H into physical page P (0..3)
     EmsPtr(P, Ofs)    a pointer into physical page P
+    EmsVersion        BCD, $40 for LIM EMS 4.0
+    EmsRealloc(H, N)  give handle H N pages, keeping its contents (4.0)
+    EmsCopy(ToEms, H, At, Buf, N)    copy N bytes between Buf and byte
+                      At of handle H without touching the page frame
+                      (4.0, function 57h)
 
   Every handle still open is freed at exit (also after a run-time
   error): EMS pages are not returned by DOS when a program ends.
@@ -34,6 +39,10 @@ FUNCTION EmsAlloc(N : Word; VAR H : Word) : Boolean;
 PROCEDURE EmsFree(H : Word);
 FUNCTION EmsMap(H : Word; P : Byte; L : Word) : Boolean;
 FUNCTION EmsPtr(P : Byte; Ofs : Word) : Pointer;
+FUNCTION EmsVersion : Byte;
+FUNCTION EmsRealloc(H : Word; N : Word) : Boolean;
+FUNCTION EmsCopy(ToEms : Boolean; H : Word; At : LongInt; VAR Buf;
+                 N : Word) : Boolean;
 
 IMPLEMENTATION
 
@@ -42,7 +51,7 @@ USES Dos;
 {$ENDIF}
 
 CONST
-  MAX_H = 16;
+  MAX_H = 48;                       { CEGWRITE's store takes up to 32 }
 
 VAR
   Handles : ARRAY[0..MAX_H - 1] OF Word;
@@ -83,6 +92,22 @@ END;
 FUNCTION EmsPtr(P : Byte; Ofs : Word) : Pointer;
 BEGIN
   EmsPtr := NIL;
+END;
+
+FUNCTION EmsVersion : Byte;
+BEGIN
+  EmsVersion := 0;
+END;
+
+FUNCTION EmsRealloc(H : Word; N : Word) : Boolean;
+BEGIN
+  EmsRealloc := False;
+END;
+
+FUNCTION EmsCopy(ToEms : Boolean; H : Word; At : LongInt; VAR Buf;
+                 N : Word) : Boolean;
+BEGIN
+  EmsCopy := False;
 END;
 
 {$ELSE}
@@ -186,6 +211,68 @@ END;
 FUNCTION EmsPtr(P : Byte; Ofs : Word) : Pointer;
 BEGIN
   EmsPtr := Ptr(EmsFrame + Word(P) * (EMS_PAGE DIV 16), Ofs);
+END;
+
+FUNCTION EmsVersion : Byte;
+VAR R : Registers;
+BEGIN
+  EmsVersion := 0;
+  if not EmsOk then Exit;
+  R.AH := $46;
+  Intr($67, R);
+  if R.AH = 0 then EmsVersion := R.AL;
+END;
+
+FUNCTION EmsRealloc(H : Word; N : Word) : Boolean;
+VAR R : Registers;
+BEGIN
+  R.AH := $51;
+  R.DX := H;
+  R.BX := N;
+  Intr($67, R);
+  EmsRealloc := EmsOk and (R.AH = 0);
+END;
+
+{ function 5700h: move a memory region; the driver crosses the pages
+  itself and leaves the mapping as it was }
+FUNCTION EmsCopy(ToEms : Boolean; H : Word; At : LongInt; VAR Buf;
+                 N : Word) : Boolean;
+TYPE
+  TRegion = PACKED RECORD
+    Kind : Byte;                   { 0 conventional, 1 expanded }
+    Handle, O, S : Word;           { offset, segment or logical page }
+  END;
+  TMove = PACKED RECORD
+    Len : LongInt;
+    Src, Dst : TRegion;
+  END;
+VAR
+  M : TMove;
+  C, E : TRegion;
+  R : Registers;
+BEGIN
+  EmsCopy := False;
+  if not EmsOk then Exit;
+  if N = 0 then
+  begin
+    EmsCopy := True;  Exit;
+  end;
+  C.Kind := 0;  C.Handle := 0;  C.O := Ofs(Buf);  C.S := Seg(Buf);
+  E.Kind := 1;  E.Handle := H;
+  E.O := Word(At MOD EMS_PAGE);  E.S := Word(At DIV EMS_PAGE);
+  M.Len := N;
+  if ToEms then
+  begin
+    M.Src := C;  M.Dst := E;
+  end
+  else
+  begin
+    M.Src := E;  M.Dst := C;
+  end;
+  R.AX := $5700;
+  R.DS := Seg(M);  R.SI := Ofs(M);
+  Intr($67, R);
+  EmsCopy := R.AH = 0;
 END;
 
 {$F+}

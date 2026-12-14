@@ -194,6 +194,10 @@
   {$DEFINE HARDWARE}
 {$ENDIF}
 
+{ CEG_INTF: only the declarations and the headings (a unit's
+  interface, see CEGVID.PAS); CEG_IMPL: only the code (its
+  implementation); neither: everything, as a plain include }
+{$IFNDEF CEG_IMPL}
 CONST
   { ── CEG disable ── }
   NO_CEG  = 0;    { standard VGA DAC, full speed, no blending             }
@@ -316,6 +320,28 @@ VAR
   CEG_A = 1 is NOT in the datasheet mode table -- avoid in new code.
   Pass NO_CEG (0) to return to standard VGA DAC compatibility mode.
 ---------------------------------------------------------------}
+{$ENDIF}
+{$IFDEF CEG_INTF}
+PROCEDURE SetCegMode(Mode : Byte);
+PROCEDURE SetVgaPalette;
+{$IFNDEF BIOSGRAF_INC}
+PROCEDURE SetVideoMode(Mode : Byte);
+{$ENDIF}
+FUNCTION CegPackColor(R, G, B : Byte) : LongInt;
+PROCEDURE CegEnsurePalInit;
+PROCEDURE RawSetPixel(X, Y : Word; Color : Byte);
+PROCEDURE CegSetPixel(X, Y : Integer; ColorIdx : Byte);
+FUNCTION CegModeDCode(Ratio : Double) : Integer;
+PROCEDURE CegBlendPixel(X, Y : Integer; Ratio : Double);
+PROCEDURE CegDefinePair(OldColor, NewColor : Byte);
+PROCEDURE CegSetRGB(Index, R, G, B : Byte);
+PROCEDURE CegSetPalette(Index, R, G, B : Byte);
+PROCEDURE CegEdpReload(X, Y : Integer; TargetIdx, SourceIdx : Byte);
+PROCEDURE CegHLine(X1, X2, Y : Word; C1, C2 : Byte);
+PROCEDURE CegLine(X1, Y1, X2, Y2 : Integer; C1, C2 : Byte);
+PROCEDURE CegFillRect(X1, Y1, X2, Y2 : Word; C1, C2 : Byte);
+PROCEDURE CegClearScreen(Color : Byte);
+{$ELSE}
 PROCEDURE SetCegMode(Mode : Byte);
 BEGIN
   {$IFDEF HARDWARE}
@@ -1109,3 +1135,4 @@ PROCEDURE CegClearScreen(Color : Byte);
 BEGIN
   CegFillRect(0, 0, 639, 479, Color, Color);
 END;
+{$ENDIF}

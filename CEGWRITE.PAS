@@ -9,27 +9,46 @@
   Images are 8-bit greyscale PGM files.
 
   Keys:  arrows, Home/End, PgUp/PgDn, Ctrl+Home/End   move
-         Shift + a move key (or Alt+M, then move)      select
-         Ctrl+A select all, Ctrl+X/C/V cut/copy/paste
-         Enter, Backspace, Del, Tab (4 spaces)
-         F1 help  F2 save  F3 open  F4 insert image
+         Shift + a move key (or Alt+M, then move), the mouse  select
+         Ctrl+A select all, Ctrl+X/C/V cut/copy/paste, Ctrl+Z undo
+         Ctrl+F/G/R find, again, replace   Ctrl+W word count
+         Enter, Backspace, Del, Tab (to the next tab stop)
+         F1 help  F2 save  F3 open  F4 insert image  F9 repaint
          F5 normal  F6 heading 1  F7 heading 2  F8 mono  (paragraph)
-         Alt+B bold  Alt+I italic  Alt+C colour  (selection, or
-         what you type next)
+         Alt+B bold  Alt+I italic  Alt+U underline  Alt+K strike
+         Alt+C colour  (selection, or what you type next)
+         Alt+L list  Alt+Q quote  Alt+T table  Alt+H rule  Alt+J justify
+         Alt+F3 Reveal Codes  Alt+F1 thesaurus  Alt+G image gamma
+         Shift+F8 format (justify, hyphenate, grey, page numbers,
+         header, margins, tabs, paper)
          Shift+F7 print preview, F10 spelling, Alt+S spelling on/off
          Esc quit
-  Command line:  CEGWRITE [file] [K=script] [S=dictionary] [B] [R] [D]
-         file   .CGW document, or any other name as plain text
+         Accented letters as typed (code page 850 or 437)
+  Command line:  CEGWRITE [file] [K=script] [S=dictionary] [switches]
+         file   .MD (Markdown) or .CGW document, any other name as
+                plain text (code page 850)
          K=     play keys from a file: text as typed, [name] for a
                 key: [L] [R] [U] [D] [HOME] [END] [PGUP] [PGDN] [DEL]
                 [BS] [ENTER] [TAB] [ESC] [F1]..[F10] [^A] [^C] [^X]
-                [^V] [AB] [AI] [AC] [AM] [AS] [SF7] [S+] [S-] (shift), [Q] quit
-         S=     OpenSpellGEOS dictionary (default EN_GB.DCT; S= none)
+                [^V] [AB] [AI] [AC] [AM] [AS] [SF7] [SF8] [AF1] [AF3]
+                [S+] [S-] (shift), [#228] a Latin-1 letter, [Q] quit
+         S=     OpenSpellGEOS dictionary (default EN_GB.DCT, with its
+                .HYP and .THS; S=DE_DE.DCT German; S= none)
+         PS     print PostScript (else PCL; or a file name ending .PS)
+         9      print to an Epson 9-pin (Seikosha SP-1900) at 120 dpi;
+                9H 240 dpi, 9D draft 72 dpi down (or a name ending .ESC)
+         W      without EMS: the long document in swap files
+         T      at exit, the time of each startup step
+         E      leave EMS alone (documents end at the window)
+         G0..G3 image gamma 1.0 / 1.3 / 1.6 / 2.0
          B      benchmark: full redraws and line redraws, then quit
                 and print the times
          R      reference: Pascal glyph blit and encoder (the DOS
                 build uses assembly), for comparison
          D      write every encoded row to CEGWRITE.VRM
+  Files: CEGWRITE.EXE, CEGWRITE.OVR (the overlaid units CEGMD and
+         CEGPRN), CEGWRITE.FNT (MKGLYPH.PY wp), CEGWRITE.PCF
+         (MKPCL.PY), a dictionary, SPHERES.PGM
 
   Text encoding (as CEGTX640, measured on the hardware 2026-12-09):
   every run of covered pixels gets [BG] [FG] 223 in front and 223
@@ -52,10 +71,13 @@
   image is at most 512 x 400 pixels and 64000 bytes; larger files are
   reduced by whole factors as they load.
 
-  Document file (.CGW): 'CGW1', length (u16), text bytes, attribute
-  bytes, then 3 image file names (80 bytes each, Pascal strings).
-  Text: ASCII 32..126, #13 ends a paragraph, #1 is an image (its
-  attribute byte is the image slot).  Attribute: bits 0-3 colour,
+  Document file (.CGW): 'CGW2', length (u32), all text bytes, all
+  attribute bytes, 8 image file names (80 bytes each, Pascal
+  strings), the 16 style slots, the page settings and the header
+  (CGW1, one window of text and 3 images, still opens).
+  Text: Latin-1 (ASCII 32..126 and the letters with glyphs), #13
+  ends a paragraph, #1 is an image (its attribute byte is the image
+  slot), #2 a paragraph format code, #9 a tab.  Attribute: bits 0-3 colour,
   bit 4 bold, bit 5 italic, bits 6-7 style (normal, heading 1,
   heading 2, mono).
 
@@ -66,17 +88,11 @@
 
 PROGRAM CEGWRITE;
 
-{$IFDEF FPC}
-  {$DEFINE FRONTLINUX}
-{$ENDIF}
+{$I CEGWDEF.INC}
 
 {$IFNDEF FRONTLINUX}
-  {$N+}
-  {$E-}
   {$M 16384, 0, 655360}
 {$ENDIF}
-
-{$DEFINE CEG_SVGA}
 
 USES
   {$IFDEF FRONTLINUX}
@@ -84,2780 +100,17 @@ USES
   ptccrt,
   ptcgraph,
   {$ELSE}
+  Overlay,
+  CEGOVR,                          { first: OvrInit before CEGPRN starts }
   Crt,
   Dos,
   {$ENDIF}
-  CEGMD, CEGEMS, CEGPRN, CEGSPELL;
+  CEGVID, CEGMD, CEGEMS, CEGPRN, CEGSPELL, CEGSTORE, CEGWBASE, CEGWDOC;
 
-{$I CEGMODE.INC}
-{$I CEGRASTR.INC}
-
-CONST
-  SCR_W    = CEG_SCR_W;            { 640 }
-  SCR_H    = CEG_SCR_H;            { 480 }
-  BAR_H    = 18;
-  { The document area (rows 0..461) scrolls in hardware: the CRTC start
-    address moves a 462-row window through VRAM.  The status bar below
-    it is a split screen (line compare): VRAM rows 0..17, which never
-    move. }
-  DOC_Y0   = 0;
-  DOC_H    = SCR_H - BAR_H;        { 462 }
-  DOC_Y1   = DOC_H - 1;
-  STAT_Y   = SCR_H - BAR_H;        { status bar }
-  VRAM_ROWS = 819;                 { 512 KB / 640 }
-  VB_MIN   = BAR_H;                { first VRAM row of the window }
-  VB_MAX   = VRAM_ROWS - DOC_H;    { 357 }
-  VB_ROOM  = 64;                   { rows kept behind after a rebase }
-  TOP_GAP  = 8;
-  { the page: A4 at 75 dpi, so a pixel is 4 dots of a 300 dpi
-    printer; 620 x 877 px, the text column 54 px (18.3 mm) in }
-  PAGE_X0  = 10;                   { white page }
-  PAGE_X1  = 629;
-  PAGE_H   = 877;
-  PG_TOP   = 59;                   { top and bottom margins, 20 mm }
-  PG_BOT   = 59;
-  BODY_H   = PAGE_H - PG_TOP - PG_BOT;
-  PB_H     = 8;                    { a page break in the edit view }
-  TXT_X0   = 64;                   { text column }
-  TXT_W    = 512;
-  BAND_MAX = 48;
-  MAX_TEXT = 30000;
-  MAX_LINES = 2500;
-  MAX_CLIP = 4096;
-  MAX_IMG  = 8;                    { image slots }
-  CGW_IMG  = 3;                    { image names in an old .CGW file }
-  IMG_MAXH = 400;
-  IMG_MAXPIX = 64000;
-  IMG_PAD  = 6;
-  GAP      = 4;                    { run bridges up to GAP-1 empty px }
-  LEAD     = 3;
-  PARA_GAP = 4;
-  MAX_SEG  = 64;
-  CHUNK    = 32;                   { VRAM write unit for PutRow }
-  NCHUNK   = SCR_W DIV CHUNK;
-  FNT_NAME = 'CEGWRITE.FNT';
-  MAX_SETS = 24;
-
-  C_BLACK = 0;  C_BLUE = 1;  C_LGRAY = 7;  C_DGRAY = 8;
-  C_LCYAN = 11;  C_YELLOW = 14;  C_WHITE = 15;
-  DESK_C  = C_DGRAY;
-  PAGE_C  = C_WHITE;
-  BAR_C   = C_BLUE;
-  SEL_C   = C_LCYAN;
-
-  A_BOLD = $10;
-  A_ITAL = $20;
-  A_CLS  = $C0;
-  CLS_PPEM : ARRAY[0..3] OF Byte = (13, 24, 17, 13);
-  CLS_NAME : ARRAY[0..3] OF STRING[9] = ('Normal', 'Heading 1',
-                                         'Heading 2', 'Mono');
-  COL_NAME : ARRAY[0..15] OF STRING[12] = (
-    'Black', 'Blue', 'Green', 'Cyan', 'Red', 'Magenta', 'Brown',
-    'LightGray', 'DarkGray', 'LightBlue', 'LightGreen', 'LightCyan',
-    'LightRed', 'LightMagenta', 'Yellow', 'White');
-
-  CH_IMG  = #1;
-  CH_PARA = #13;
-
-  { key codes: characters as they are, extended keys 256 + scan }
-  K_LEFT = 256 + 75;  K_RIGHT = 256 + 77;  K_UP = 256 + 72;
-  K_DOWN = 256 + 80;  K_HOME = 256 + 71;   K_END = 256 + 79;
-  K_PGUP = 256 + 73;  K_PGDN = 256 + 81;   K_DEL = 256 + 83;
-  K_CHOME = 256 + 119;  K_CEND = 256 + 117;
-  K_F1 = 256 + 59;  K_F2 = 256 + 60;  K_F3 = 256 + 61;  K_F4 = 256 + 62;
-  K_F5 = 256 + 63;  K_F6 = 256 + 64;  K_F7 = 256 + 65;  K_F8 = 256 + 66;
-  K_F9 = 256 + 67;  K_F10 = 256 + 68;
-  K_ALTG = 256 + 34;
-  K_SF7  = 256 + 90;               { Shift+F7: print preview }
-  K_ALTS = 256 + 31;               { Alt+S: spelling on/off }
-  { spelling }
-  DIC_NAME = 'EN_GB.DCT';          { OpenSpellGEOS dictionary }
-  DIC_USER = 'CEGWRITE.DIC';       { the user's own words }
-  UL_C     = 12;                   { the wave under unknown words }
-  MAX_BAD  = 32;                   { marked words in one line }
-  { image gamma: the card shows mid greys brighter than the preview
-    (CEGMODE notes: about 1.22 x the gamma-encoded value), so on DOS
-    the grey ramp is bent by an exponent; black and white stay }
-  NGAMMA = 4;
-  GAMMA10 : ARRAY[0..NGAMMA - 1] OF Integer = (10, 13, 16, 20);
-  K_ALTB = 256 + 48;  K_ALTI = 256 + 23;  K_ALTC = 256 + 46;
-  K_ALTM = 256 + 50;
-  K_SHON = 1000;  K_SHOFF = 1001;  K_QUIT = 1002;  K_NONE = 1003;
-  K_VERIFY = 1004;  K_SHOT = 1005;  K_RT = 1006;
-
-TYPE
-  TSetHdr = PACKED RECORD
-    Face, Ppem, Variant, Pad : Byte;
-    Asc, Desc, Hgt : Integer;
-    Pad2 : Word;
-    Ofs, Size : LongInt;
-  END;
-  TGlyph = PACKED RECORD
-    Bm   : Word;
-    W, H : Byte;
-    Left, Top : ShortInt;
-    Adv  : Word;                   { 1/64 pixel }
-  END;
-  PGlyph   = ^TGlyph;
-  TGlyphs  = ARRAY[0..94] OF TGlyph;
-  PGlyphs  = ^TGlyphs;
-  TAdvTab  = ARRAY[0..94] OF Word;
-  PAdvTab  = ^TAdvTab;
-  TSetData = ARRAY[0..65519] OF Byte;
-  PSetData = ^TSetData;
-
-  TBRow  = ARRAY[0..SCR_W - 1] OF Byte;
-  PBRow  = ^TBRow;
-  TBand  = ARRAY[0..BAND_MAX - 1] OF TBRow;
-  PBand  = ^TBand;
-
-  TTextBuf = ARRAY[0..MAX_TEXT - 1] OF Char;
-  TAttBuf  = ARRAY[0..MAX_TEXT - 1] OF Byte;
-  PTextBuf = ^TTextBuf;
-  PAttBuf  = ^TAttBuf;
-
-  TLine = RECORD
-    Start, Len, H : Word;          { H: rows on screen, Gap included }
-    Base, Desc : Byte;             { baseline row, descent }
-    Img : ShortInt;                { image slot or -1 }
-    Gap : Byte;                    { page break rows above the line }
-    Pg  : Word;                    { page, from 0 }
-  END;
-  TLines = ARRAY[0..MAX_LINES - 1] OF TLine;
-  PLines = ^TLines;
-
-  TImg = RECORD
-    Used : Boolean;
-    W, H : Word;
-    Enc  : PSetData;               { encoded rows, W * H bytes }
-    EH   : Word;                   { EMS handle (then no Enc), or 0 }
-    RPP  : Word;                   { EMS: rows per 16 KB page }
-    Name : STRING[79];
-  END;
-
-  PPosRow = ^TPosRow;
-  {$IFDEF FRONTLINUX}
-  TVram = ARRAY[0..VRAM_ROWS - 1] OF TCegRow;
-  {$ENDIF}
-  TRowSums = ARRAY[0..NCHUNK - 1] OF LongInt;
-  TBarRows = ARRAY[0..BAR_H - 1] OF TCegRow;
-  PBarRows = ^TBarRows;
-  TSums = ARRAY[0..SCR_H - 1] OF TRowSums;
-  TClipT = ARRAY[0..MAX_CLIP - 1] OF Char;
-  TClipA = ARRAY[0..MAX_CLIP - 1] OF Byte;
-
-VAR
-  { fonts }
-  FntF    : FILE;
-  NSets   : Word;
-  Hdr     : ARRAY[0..MAX_SETS - 1] OF TSetHdr;
-  SetData : ARRAY[0..MAX_SETS - 1] OF PSetData;
-  { glyph sets in EMS: all packed under one handle, none crossing more
-    than one page boundary, mapped at physical pages 0..1 }
-  UseEms  : Boolean;               { not switched off with E }
-  GEms    : Boolean;
-  GHandle : Word;
-  GPages  : Word;
-  GOfs    : ARRAY[0..MAX_SETS - 1] OF LongInt;
-  GLoaded : ARRAY[0..MAX_SETS - 1] OF Boolean;
-  GMapped : Integer;
-  { each loaded set's advances, in the heap: measuring never maps EMS }
-  AdvT    : ARRAY[0..MAX_SETS - 1] OF PAdvTab;
-  SetIdx  : ARRAY[0..15] OF Integer;     { attr SHR 4 -> set }
-  UiSet, UiBold : Integer;
-
-  { document }
-  Txt     : PTextBuf;
-  Att     : PAttBuf;
-  TLen    : Word;
-  Lines, Tmp : PLines;
-  NLines  : Integer;
-  Img     : ARRAY[0..MAX_IMG - 1] OF TImg;
-  ClipT   : ^TClipT;
-  ClipA   : ^TClipA;
-  ClipN   : Word;
-  DocName : STRING[79];
-  Modified : Boolean;
-
-  { editing state }
-  Cur     : Word;
-  SelA    : LongInt;               { anchor, -1 = none }
-  CurAttr : Byte;
-  GoalX   : Integer;
-  TopLine : Integer;
-  CurLineIdx : Integer;
-  MarkMode, ScriptShift : Boolean;
-  Msg     : STRING;
-  Quit    : Boolean;
-
-  { drawing }
-  BCov    : PBand;
-  FgCol, BgCol, PageBg : TBRow;
-  RowBuf  : TCegRow;
-  CodeTab : ARRAY[0..255] OF Byte;      { coverage (sums clamp) -> code }
-  RowMin, RowMax : ARRAY[0..BAND_MAX - 1] OF Integer;   { covered span }
-  SegS0, SegS1 : ARRAY[0..MAX_SEG - 1] OF Integer;
-  SegF, SegB : ARRAY[0..MAX_SEG - 1] OF Byte;
-  NSeg    : Integer;
-  DirtyA, DirtyB : Integer;
-  DirtyEnd, FullRedraw : Boolean;
-  VerifyN, VerifyBad, VerifyFirst : Integer;
-  RtN, RtBad, RtFirst : Integer;
-  RtPos : Word;
-  LayoutTouched : Boolean;
-  Sums    : ^TSums;                { checksums of what each row shows }
-  RowKnown : ARRAY[0..SCR_H - 1] OF Boolean;
-  PutBytes, SkipRows : LongInt;
-  PutC0, PutC1 : Integer;          { chunks PutRow has to look at }
-  VBase    : Integer;              { VRAM row shown at screen row 0 }
-  DispBase : Integer;              { what the CRTC has been given }
-  VbMax    : Integer;
-  RowUnits : Word;                 { CRTC start address units per row }
-  DrawnTop : Integer;              { TopLine of the screen as drawn }
-  LayoutMin : Integer;             { first line laid out since, or -1 }
-  Rebases  : LongInt;
-  { EmitBand options: emit only screen rows ClipLo..ClipHi; copy the
-    encoded rows to EmitTo.  EmitSlots: the column ranges to redo }
-  ClipLo, ClipHi : Integer;
-  EmitTo : PBarRows;
-  EmitClrN : Integer;
-  EmitClrA, EmitClrB : ARRAY[0..7] OF Integer;
-  { the status bar as last drawn: its encoded rows and its texts }
-  StatRows : PBarRows;
-  StatOk   : Boolean;
-  InPreview : Boolean;             { the print preview is up }
-  StatK    : STRING;                { name, style, hint mode, message }
-  StatInk  : ARRAY[0..BAR_H - 1] OF Boolean;  { rows text ever reached }
-  StatS    : ARRAY[0..4] OF STRING[20];
-  { spelling: words to mark in the line being drawn (BadA..BadB-1),
-    the wave's spans and its first row; the beep }
-  SpellOn  : Boolean;
-  DicName  : STRING[79];
-  NBad, UlN, UlRow : Integer;
-  BadA, BadB : ARRAY[0..MAX_BAD - 1] OF Word;
-  UlA, UlB : ARRAY[0..MAX_BAD - 1] OF Integer;
-  BeepN, BeepT : LongInt;
-  Beeping  : Boolean;
-  GammaIdx : Integer;              { into GAMMA10; 0 in the preview }
-  {$IFDEF FRONTLINUX}
-  Vram : ^TVram;                   { preview: the card's memory }
-  {$ENDIF}
-  LastMs  : LongInt;
-  UsePascal : Boolean;
-  PosRow  : PPosRow;
-
-  { script }
-  ScrBuf  : PSetData;
-  ScrLen, ScrPos : Word;
-  ScriptOn : Boolean;
-
-  {$IFDEF FRONTLINUX}
-  GraphDriver, GraphMode : Integer;
-  {$ENDIF}
-
-{ ===============================================================
-  Helpers
-  =============================================================== }
-FUNCTION IntStr(V : LongInt) : STRING;
-VAR S : STRING;
-BEGIN
-  Str(V, S);
-  IntStr := S;
-END;
-
-FUNCTION GetTicks : LongInt;
-BEGIN
-  {$IFDEF HARDWARE}
-  GetTicks := MemL[$0040 : $006C];   { 18.2 Hz BIOS tick counter }
-  {$ELSE}
-  GetTicks := 0;
-  {$ENDIF}
-END;
-
-FUNCTION HeapFree : LongInt;       { largest free heap block }
-BEGIN
-  {$IFDEF FRONTLINUX}
-  HeapFree := 100000000;
-  {$ELSE}
-  HeapFree := MaxAvail;
-  {$ENDIF}
-END;
-
-FUNCTION UpStr(S : STRING) : STRING;
-VAR I : Integer;
-BEGIN
-  for I := 1 to Length(S) do S[I] := UpCase(S[I]);
-  UpStr := S;
-END;
-
-PROCEDURE LeaveGraphics;
-BEGIN
-  SetCegMode(NO_CEG);
-  {$IFDEF HARDWARE}
-  SetVideoMode($03);
-  {$ELSE}
-  CloseGraph;
-  {$ENDIF}
-END;
-
-{ the image grey ramp, palette entries 16..190, through the image gamma }
-PROCEDURE SetRamp;
-VAR
-  I, E : Integer;
-  G, X : Double;
-BEGIN
-  G := GAMMA10[GammaIdx] / 10.0;
-  for I := 0 to CEG_RAMP_N - 1 do
-  begin
-    X := I / CEG_RAMP_LAST;
-    if I = 0 then E := 0
-    else E := Round(255.0 * Exp(G * Ln(X)));
-    CegSetPal8(CEG_FIRST_RAMP + I, E, E, E);
-  end;
-END;
-
-PROCEDURE Fail(S : STRING);
-BEGIN
-  LeaveGraphics;
-  WriteLn('CEGWRITE: ', S);
-  Halt(1);
-END;
-
-{ ===============================================================
-  Glyph sets (CEGWRITE.FNT, variant 0 only)
-  =============================================================== }
-PROCEDURE OpenFont;
-VAR
-  Magic : ARRAY[0..3] OF Char;
-BEGIN
-  Assign(FntF, FNT_NAME);
-  {$I-}
-  Reset(FntF, 1);
-  {$I+}
-  if IOResult <> 0 then Fail(FNT_NAME + ' not found (make it with MKGLYPH.PY wp)');
-  BlockRead(FntF, Magic, 4);
-  BlockRead(FntF, NSets, 2);
-  if (Magic[0] <> 'C') or (Magic[3] <> '1') or (NSets > MAX_SETS) then
-    Fail(FNT_NAME + ': not a CGF1 file');
-  BlockRead(FntF, Hdr, NSets * SizeOf(TSetHdr));
-END;
-
-FUNCTION GetSet(Face, Ppem : Integer) : Integer;
-VAR I, Found : Integer;
-BEGIN
-  Found := -1;
-  for I := 0 to NSets - 1 do
-    if (Hdr[I].Face = Face) and (Hdr[I].Ppem = Ppem) and
-       (Hdr[I].Variant = 0) then Found := I;
-  if Found < 0 then
-    Fail('no glyph set for face ' + IntStr(Face) + ', ' + IntStr(Ppem) + ' px');
-  GetSet := Found;
-END;
-
-{ a set's glyph data, read from the file when it is first needed; if
-  the heap is short, the normal style stands in }
-FUNCTION SDLoad(SI : Integer) : PSetData; FORWARD;
-
-FUNCTION SD(SI : Integer) : PSetData;
-VAR
-  D : PSetData;
-  C : Integer;
-BEGIN
-  D := SDLoad(SI);
-  if AdvT[SI] = NIL then
-  begin
-    New(AdvT[SI]);
-    for C := 0 to 94 do AdvT[SI]^[C] := PGlyphs(D)^[C].Adv;
-  end;
-  SD := D;
-END;
-
-FUNCTION SDLoad(SI : Integer) : PSetData;
-VAR
-  L : Word;
-  O : Word;
-BEGIN
-  if GEms then
-  begin
-    { physical pages 0..2 show logical pages GMapped..GMapped+2: sets
-      that lie in that 48 KB window need no mapping at all }
-    L := Word(GOfs[SI] DIV EMS_PAGE);
-    if (GMapped < 0) or (L < Word(GMapped)) or
-       (GOfs[SI] + Hdr[SI].Size > (LongInt(GMapped) + 3) * EMS_PAGE) then
-    begin
-      { a new window from this set's page; a set spans at most two
-        pages, the third is for its neighbours }
-      if L + 3 > GPages then
-        if GPages >= 3 then L := GPages - 3 else L := 0;
-      for O := 0 to 2 do
-        if L + O < GPages then
-          if EmsMap(GHandle, O, L + O) then;
-      GMapped := L;
-    end;
-    O := Word(GOfs[SI] - LongInt(GMapped) * EMS_PAGE);
-    if not GLoaded[SI] then
-    begin
-      Seek(FntF, Hdr[SI].Ofs);
-      BlockRead(FntF, PSetData(EmsPtr(0, O))^, Hdr[SI].Size);
-      GLoaded[SI] := True;
-    end;
-    SDLoad := EmsPtr(0, O);
-    Exit;
-  end;
-  if SetData[SI] = NIL then
-  begin
-    if HeapFree < Hdr[SI].Size + 2048 then
-    begin
-      Msg := 'Out of memory for this font style';
-      SI := SetIdx[0];
-    end
-    else
-    begin
-      GetMem(SetData[SI], Hdr[SI].Size);
-      Seek(FntF, Hdr[SI].Ofs);
-      BlockRead(FntF, SetData[SI]^, Hdr[SI].Size);
-    end;
-  end;
-  SDLoad := SetData[SI];
-END;
-
-FUNCTION FaceOf(Cls : Integer; Bold, Ital : Boolean) : Integer;
-BEGIN
-  if Cls = 3 then
-  begin
-    if Bold and Ital then FaceOf := 7
-    else if Bold then FaceOf := 5
-    else if Ital then FaceOf := 6
-    else FaceOf := 1;
-  end
-  else
-  begin
-    if Bold and Ital then FaceOf := 4
-    else if Bold then FaceOf := 2
-    else if Ital then FaceOf := 3
-    else FaceOf := 0;
-  end;
-END;
-
-{ room for every glyph set in EMS, if there is a driver and enough
-  free pages; the sets are read into it when first used }
-PROCEDURE GlyphEms;
-VAR
-  I, K, A, B, N : Integer;
-  O : LongInt;
-  Order : ARRAY[0..MAX_SETS - 1] OF Integer;
-BEGIN
-  GEms := False;  GMapped := -1;
-  if not (UseEms and EmsInit) then Exit;
-  { the bar's two sets first, next to each other (key names are bold),
-    then the body text, so typing plain text maps no pages }
-  A := GetSet(0, 11);  B := GetSet(2, 11);
-  N := GetSet(FaceOf(0, False, False), CLS_PPEM[0]);   { body text }
-  Order[0] := A;  Order[1] := B;  K := 2;
-  if (N <> A) and (N <> B) then
-  begin
-    Order[2] := N;  K := 3;
-  end;
-  for I := 0 to NSets - 1 do
-    if (I <> A) and (I <> B) and (I <> N) then
-    begin
-      Order[K] := I;  Inc(K);
-    end;
-  O := 0;
-  for K := 0 to NSets - 1 do
-  begin
-    I := Order[K];
-    if (O MOD EMS_PAGE) + Hdr[I].Size > 2 * EMS_PAGE then
-      O := (O DIV EMS_PAGE + 1) * EMS_PAGE;
-    GOfs[I] := O;
-    GLoaded[I] := False;
-    O := O + Hdr[I].Size;
-  end;
-  GPages := Word((O + EMS_PAGE - 1) DIV EMS_PAGE);
-  if EmsFreePages >= GPages then
-    GEms := EmsAlloc(GPages, GHandle);
-END;
-
-PROCEDURE LoadSets;
-VAR I, Cls : Integer;
-BEGIN
-  for I := 0 to 15 do
-  begin
-    Cls := I SHR 2;
-    SetIdx[I] := GetSet(FaceOf(Cls, (I AND 1) <> 0, (I AND 2) <> 0),
-                        CLS_PPEM[Cls]);
-  end;
-  UiSet := GetSet(0, 11);
-  UiBold := GetSet(2, 11);
-  if SD(SetIdx[0]) = NIL then;      { the normal style: always there }
-END;
-
-FUNCTION Adv64(SI : Integer; C : Char) : Word;
-BEGIN
-  if (C < ' ') or (C > '~') then Adv64 := 0
-  else
-  begin
-    if AdvT[SI] = NIL then
-      if SD(SI) = NIL then;
-    Adv64 := AdvT[SI]^[Ord(C) - 32];
-  end;
-END;
-
-FUNCTION SetOfAttr(A : Byte) : Integer;
-BEGIN
-  SetOfAttr := SetIdx[A SHR 4];
-END;
-
-{ ===============================================================
-  Code curve (measured, see CEGTX640): FG share k/32 -> code
-  =============================================================== }
-CONST
-  HW_GREY : ARRAY[0..16] OF Byte =
-    (3, 79, 104, 123, 136, 151, 162, 172, 183, 189, 200, 209, 211,
-     222, 228, 236, 246);
-
-PROCEDURE BuildCodeTab;
-VAR
-  K, S, Best : Integer;
-  H : ARRAY[0..32] OF Double;
-  Want, D, BestD : Double;
-BEGIN
-  for S := 0 to 32 do
-    if Odd(S) then
-      H[S] := (HW_GREY[S DIV 2] + HW_GREY[S DIV 2 + 1]) / 2.0
-    else
-      H[S] := HW_GREY[S DIV 2];
-  for S := 0 to 32 do
-    H[S] := (H[S] - HW_GREY[0]) / (HW_GREY[16] - HW_GREY[0]);
-  for K := 0 to 32 do
-  begin
-    Want := (32 - K) / 32.0;
-    Best := 0;  BestD := 9.0;
-    for S := 0 to 32 do
-    begin
-      D := Abs(H[S] - Want);
-      if D < BestD then begin BestD := D; Best := S; end;
-    end;
-    { FG share 32 - Best -> code 224 - share; share 0 -> 223 }
-    if Best >= 32 then CodeTab[K] := 223 else CodeTab[K] := 192 + Best;
-  end;
-  CodeTab[0] := 223;
-  for K := 33 to 255 do CodeTab[K] := CodeTab[32];
-END;
-
-{ ===============================================================
-  Inner loops: Pascal reference and assembly (DOS)
-  =============================================================== }
-
-{ add a glyph's coverage (W x H bytes at Src) into the band at Dst,
-  rows SCR_W apart.  No clamping: overlapping glyphs may sum above 32,
-  CodeTab maps every byte value. }
-PROCEDURE BlitGlyphP(Src, Dst : Pointer; W, H : Word);
-VAR
-  S, D : PSetData;
-  R, C : Word;
-BEGIN
-  S := PSetData(Src);  D := PSetData(Dst);
-  for R := 0 to H - 1 do
-    for C := 0 to W - 1 do
-      D^[R * SCR_W + C] := D^[R * SCR_W + C] + S^[R * W + C];
-END;
-
-{ first X in A..N-1 with Arr[X] <> Arr[X - 1], or N }
-FUNCTION FirstDiffP(VAR Arr : TBRow; A, N : Integer) : Integer;
-BEGIN
-  while (A < N) and (Arr[A] = Arr[A - 1]) do Inc(A);
-  FirstDiffP := A;
-END;
-
-{ encode coverage CvP^[S0..S1] into RowBuf, one colour pair; Last is
-  the last pixel used by a run so far (in and out) }
-PROCEDURE EncodeSegP(CvP : Pointer; S0, S1 : Integer; FgC, BgC : Byte;
-                     VAR Last : Integer);
-VAR
-  Cv : PBRow;
-  X, E, P, Z, K : Integer;
-  Run : Boolean;
-BEGIN
-  Cv := PBRow(CvP);
-  X := S0;
-  while X <= S1 do
-  begin
-    while (X <= S1) and (Cv^[X] = 0) do Inc(X);
-    if X <= S1 then
-    begin
-      Run := True;
-      if X - 3 > Last then
-      begin
-        RowBuf[X - 3] := BgC;  RowBuf[X - 2] := FgC;  RowBuf[X - 1] := 223;
-      end
-      else if X >= 2 then
-      begin
-        RowBuf[X - 2] := BgC;  RowBuf[X - 1] := FgC;
-      end
-      else
-      begin
-        if Cv^[X] >= 16 then RowBuf[X] := FgC else RowBuf[X] := BgC;
-        Last := X;
-        Inc(X);
-        Run := False;
-      end;
-      if Run then
-      begin
-        Z := 0;  P := X;
-        repeat
-          K := Cv^[P];
-          if K = 0 then
-          begin
-            RowBuf[P] := 223;  Inc(Z);
-          end
-          else
-          begin
-            RowBuf[P] := CodeTab[K];  Z := 0;
-          end;
-          Inc(P);
-        until (Z >= GAP) or (P > S1);
-        Dec(P);                      { last pixel looked at }
-        E := P - Z;                  { last covered pixel }
-        if E + 1 <= S1 then
-        begin
-          Last := E + 1;             { pad: 223 stays }
-          for K := E + 2 to P do RowBuf[K] := BgC;
-        end
-        else
-          Last := E;
-        X := Last + 1;
-      end;
-    end;
-  end;
-END;
-
-{$IFDEF HARDWARE}
-PROCEDURE BlitGlyphA(Src, Dst : Pointer; W, H : Word); assembler;
-asm
-  push ds
-  mov dx, H
-  or dx, dx
-  jz @done
-  mov bx, W
-  or bx, bx
-  jz @done
-  lds si, Src
-  les di, Dst
-@row:
-  mov cx, bx
-  shr cx, 1
-  jz @odd
-@wd:
-  lodsw
-  add es:[di], ax
-  inc di
-  inc di
-  dec cx
-  jnz @wd
-@odd:
-  test bl, 1
-  jz @next
-  lodsb
-  add es:[di], al
-  inc di
-@next:
-  add di, SCR_W
-  sub di, bx
-  dec dx
-  jnz @row
-@done:
-  pop ds
-end;
-
-FUNCTION FirstDiffA(VAR Arr : TBRow; A, N : Integer) : Integer; assembler;
-asm
-  push ds
-  mov cx, N
-  sub cx, A
-  jle @none
-  les di, Arr
-  add di, A
-  push es
-  pop ds
-  mov si, di
-  dec si
-  cld
-  repe cmpsb
-  je @none
-  dec di
-  sub di, word ptr Arr
-  mov ax, di
-  jmp @out
-@none:
-  mov ax, N
-@out:
-  pop ds
-end;
-
-PROCEDURE EncodeSegA(CvP : Pointer; S0, S1 : Integer; FgC, BgC : Byte;
-                     VAR Last : Integer); assembler;
-VAR
-  LastV, X : Integer;
-asm
-  cld
-  les di, Last
-  mov ax, es:[di]
-  mov LastV, ax
-  mov ax, S0
-  mov X, ax
-@next:
-  { skip empty pixels: ES:DI = Cv + X, CX = S1 - X + 1 }
-  mov cx, S1
-  sub cx, X
-  inc cx
-  jle @fin
-  les di, CvP
-  add di, X
-  xor al, al
-  repe scasb
-  je @fin
-  dec di
-  sub di, word ptr CvP
-  mov X, di
-  { set-up pixels }
-  mov ax, di
-  sub ax, 3
-  cmp ax, LastV
-  jle @short
-  mov bx, OFFSET RowBuf
-  add bx, di
-  mov al, BgC
-  mov [bx-3], al
-  mov al, FgC
-  mov [bx-2], al
-  mov byte ptr [bx-1], 223
-  jmp @run
-@short:
-  cmp di, 2
-  jl @solid
-  mov bx, OFFSET RowBuf
-  add bx, di
-  mov al, BgC
-  mov [bx-2], al
-  mov al, FgC
-  mov [bx-1], al
-  jmp @run
-@solid:
-  les si, CvP
-  add si, di
-  mov al, es:[si]
-  mov ah, BgC
-  cmp al, 16
-  jb @s2
-  mov ah, FgC
-@s2:
-  mov bx, OFFSET RowBuf
-  add bx, di
-  mov [bx], ah
-  mov LastV, di
-  inc di
-  mov X, di
-  jmp @next
-@run:
-  { DS:SI = Cv + X, ES:DI = RowBuf + X, ES:BX = CodeTab,
-    CX = S1 - X + 1, DX = zeros in a row }
-  push ds
-  mov ax, ds
-  mov es, ax
-  mov di, OFFSET RowBuf
-  add di, X
-  mov bx, OFFSET CodeTab
-  mov cx, S1
-  sub cx, X
-  inc cx
-  lds si, CvP
-  add si, X
-  xor dx, dx
-@rl:
-  lodsb
-  or al, al
-  jz @z
-  seges
-  xlat
-  stosb
-  dec cx
-  jnz @rl
-  jmp @rend0
-@z:
-  mov al, 223
-  stosb
-  inc dx
-  cmp dx, GAP
-  jae @rend0
-  dec cx
-  jz @rend0
-@zl:
-  lodsb
-  or al, al
-  jnz @nz
-  mov al, 223
-  stosb
-  inc dx
-  cmp dx, GAP
-  jae @rend0
-  dec cx
-  jnz @zl
-  jmp @rend0
-@nz:
-  xor dx, dx
-  seges
-  xlat
-  stosb
-  dec cx
-  jnz @rl
-@rend0:
-  pop ds
-@rend:
-  { P = DI - RowBuf - 1, E = P - DX }
-  mov ax, di
-  sub ax, OFFSET RowBuf
-  dec ax
-  sub ax, dx
-  mov cx, ax
-  inc cx
-  cmp cx, S1
-  jg @nopad
-  mov LastV, cx
-  mov cx, dx
-  dec cx
-  jle @adv
-  mov di, OFFSET RowBuf
-  add di, ax
-  add di, 2
-  push es
-  push ds
-  pop es
-  mov al, BgC
-  rep stosb
-  pop es
-@adv:
-  mov ax, LastV
-  inc ax
-  mov X, ax
-  jmp @next
-@nopad:
-  mov LastV, ax
-  inc ax
-  mov X, ax
-  jmp @next
-@fin:
-  les di, Last
-  mov ax, LastV
-  mov es:[di], ax
-end;
+{$IFNDEF FRONTLINUX}
+{$O CEGMD}
+{$O CEGPRN}
 {$ENDIF}
-
-PROCEDURE BlitGlyph(Src, Dst : Pointer; W, H : Word);
-BEGIN
-  {$IFDEF HARDWARE}
-  if not UsePascal then BlitGlyphA(Src, Dst, W, H) else
-  {$ENDIF}
-  BlitGlyphP(Src, Dst, W, H);
-END;
-
-FUNCTION FirstDiff(VAR Arr : TBRow; A, N : Integer) : Integer;
-BEGIN
-  {$IFDEF HARDWARE}
-  if not UsePascal then FirstDiff := FirstDiffA(Arr, A, N) else
-  {$ENDIF}
-  FirstDiff := FirstDiffP(Arr, A, N);
-END;
-
-PROCEDURE EncodeSeg(CvP : Pointer; S0, S1 : Integer; FgC, BgC : Byte;
-                    VAR Last : Integer);
-BEGIN
-  {$IFDEF HARDWARE}
-  if not UsePascal then EncodeSegA(CvP, S0, S1, FgC, BgC, Last) else
-  {$ENDIF}
-  EncodeSegP(CvP, S0, S1, FgC, BgC, Last);
-END;
-
-{ ===============================================================
-  Band drawing: coverage rows in BCov, colours per column
-  =============================================================== }
-{ every row goes to the screen through PutRow; the preview keeps a
-  copy, so that rows can be moved as on the hardware }
-{ Fletcher-style checksums of the 20 chunks of 32 bytes of a row
-  (CHUNK = 32 is built into the unrolled assembly loop) }
-PROCEDURE ChunkSumsP(VAR Row : TCegRow; VAR H : TRowSums; C0, N : Word);
-VAR
-  C, I : Integer;
-  A, B, W : Word;
-BEGIN
-  for C := C0 to C0 + N - 1 do
-  begin
-    A := 0;  B := 0;
-    for I := 0 to CHUNK DIV 2 - 1 do
-    begin
-      W := Row[C * CHUNK + 2 * I] OR (Word(Row[C * CHUNK + 2 * I + 1]) SHL 8);
-      A := A + W;
-      B := B + A;
-    end;
-    H[C] := (LongInt(B) SHL 16) OR A;
-  end;
-END;
-
-{$IFDEF HARDWARE}
-PROCEDURE ChunkSumsA(VAR Row : TCegRow; VAR H : TRowSums;
-                     C0, N : Word); assembler;
-asm
-  push ds
-  mov bx, C0
-  mov ax, bx
-  mov cl, 5
-  shl ax, cl                       { C0 * 32 }
-  lds si, Row
-  add si, ax
-  les di, H
-  shl bx, 1
-  shl bx, 1                        { C0 * 4 }
-  add di, bx
-  cld
-  mov bx, N
-@ch:
-  { 16 words, unrolled: A := A + w, B := B + A }
-  xor ax, ax
-  xor dx, dx
-  mov cx, [si+0]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+2]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+4]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+6]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+8]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+10]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+12]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+14]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+16]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+18]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+20]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+22]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+24]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+26]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+28]
-  add ax, cx
-  add dx, ax
-  mov cx, [si+30]
-  add ax, cx
-  add dx, ax
-  add si, CHUNK
-  stosw
-  mov ax, dx
-  stosw
-  dec bx
-  jnz @ch
-  pop ds
-end;
-{$ENDIF}
-
-{ Every row goes to the screen through PutRow.  Only the chunks whose
-  checksum differs from what this row last showed are written: VRAM
-  costs 0.85 ms per 640-byte row on the 386 (BENCH.TXT, 2026-12-10).
-  The preview keeps a copy of the screen and redraws only those rows
-  too, so a wrong skip would show there as well. }
-{ the VRAM row behind screen row Y }
-FUNCTION VramRow(Y : Integer) : Integer;
-BEGIN
-  if Y >= DOC_H then VramRow := Y - DOC_H
-  else VramRow := VBase + Y;
-END;
-
-{ the checksum slot of screen row Y: rows of the window are indexed by
-  VRAM row MOD DOC_H, so the rows that stay in view during a scroll
-  keep their checksums }
-FUNCTION Slot(Y : Integer) : Integer;
-BEGIN
-  if Y >= DOC_H then Slot := Y
-  else Slot := (VBase + Y) MOD DOC_H;
-END;
-
-{$IFDEF FRONTLINUX}
-{ preview: show a row on the window (the dump records only the rows
-  written to VRAM, as on DOS) }
-PROCEDURE ScreenRow(Y : Integer; VAR Row : TCegRow);
-VAR D : Boolean;
-BEGIN
-  D := CegDumpOn;
-  CegDumpOn := False;
-  CegPutRow(Y, Row);
-  CegDumpOn := D;
-END;
-{$ENDIF}
-
-{ give the CRTC the window start VBase: during vertical retrace, so
-  the rows drawn beyond the old window appear all at once }
-PROCEDURE ShowBase;
-VAR
-  A : Word;
-  {$IFNDEF HARDWARE}
-  Y : Integer;
-  {$ENDIF}
-BEGIN
-  if DispBase = VBase then Exit;
-  DispBase := VBase;
-  {$IFDEF HARDWARE}
-  A := Word(VBase) * RowUnits;
-  while Port[$3DA] AND 8 <> 0 do;    { leave a retrace in progress }
-  PortW[$3D4] := (A AND $FF00) OR $0C;
-  PortW[$3D4] := ((A AND $FF) SHL 8) OR $0D;
-  while Port[$3DA] AND 8 = 0 do;     { latched at the next retrace }
-  {$ELSE}
-  for Y := 0 to DOC_H - 1 do ScreenRow(Y, Vram^[VBase + Y]);
-  {$ENDIF}
-END;
-
-PROCEDURE PutRow(Y : Integer; VAR Row : TCegRow);
-VAR
-  H : TRowSums;
-  C, Lo, Hi, S, V : Integer;
-BEGIN
-  S := Slot(Y);
-  V := VramRow(Y);
-  { chunks outside PutC0..PutC1 are known not to have changed }
-  if RowKnown[S] and ((PutC0 > 0) or (PutC1 < NCHUNK - 1)) then
-  begin
-    H := Sums^[S];
-    C := PutC0;  Lo := PutC1 - PutC0 + 1;
-  end
-  else
-  begin
-    C := 0;  Lo := NCHUNK;
-  end;
-  {$IFDEF HARDWARE}
-  if not UsePascal then ChunkSumsA(Row, H, C, Lo) else
-  {$ENDIF}
-  ChunkSumsP(Row, H, C, Lo);
-  if RowKnown[S] then
-  begin
-    Lo := 0;
-    while (Lo < NCHUNK) and (H[Lo] = Sums^[S][Lo]) do Inc(Lo);
-    Hi := NCHUNK - 1;
-    while (Hi > Lo) and (H[Hi] = Sums^[S][Hi]) do Dec(Hi);
-  end
-  else
-  begin
-    Lo := 0;  Hi := NCHUNK - 1;
-  end;
-  Sums^[S] := H;
-  RowKnown[S] := True;
-  if Lo >= NCHUNK then
-  begin
-    if CegDumpOn then BlockWrite(CegDumpF, Row, SCR_W);
-    Inc(SkipRows);
-    Exit;
-  end;
-  Inc(PutBytes, (Hi - Lo + 1) * CHUNK);
-  {$IFDEF HARDWARE}
-  if CegDumpOn then BlockWrite(CegDumpF, Row, SCR_W);
-  Move(Row[Lo * CHUNK],
-       Mem[$A000 : CegVramOfs(LongInt(V) * SCR_W + Lo * CHUNK)],
-       (Hi - Lo + 1) * CHUNK);
-  {$ELSE}
-  if CegDumpOn then BlockWrite(CegDumpF, Row, SCR_W);
-  Vram^[V] := Row;
-  if V < VB_MIN then ScreenRow(DOC_H + V, Row)
-  else if (V >= DispBase) and (V < DispBase + DOC_H) then
-    ScreenRow(V - DispBase, Row);
-  {$ENDIF}
-END;
-
-{ forget what the screen shows: the next writes go out whole }
-PROCEDURE ForgetScreen;
-VAR Y : Integer;
-BEGIN
-  for Y := 0 to SCR_H - 1 do RowKnown[Y] := False;
-END;
-
-PROCEDURE ForgetDoc;
-VAR Y : Integer;
-BEGIN
-  for Y := 0 to DOC_H - 1 do RowKnown[Y] := False;
-END;
-
-PROCEDURE BuildSegs;
-VAR X, S0, NF, NB : Integer;
-BEGIN
-  NSeg := 0;  S0 := 0;  X := 1;
-  while S0 < SCR_W do
-  begin
-    NF := FirstDiff(FgCol, X, SCR_W);
-    NB := FirstDiff(BgCol, X, SCR_W);
-    if NB < NF then NF := NB;
-    if NSeg < MAX_SEG then
-    begin
-      SegS0[NSeg] := S0;  SegS1[NSeg] := NF - 1;
-      SegF[NSeg] := FgCol[S0];  SegB[NSeg] := BgCol[S0];
-      Inc(NSeg);
-    end
-    else
-      SegS1[NSeg - 1] := NF - 1;
-    S0 := NF;  X := NF + 1;
-  end;
-END;
-
-{ Encode and write band rows 0..Rows-1.  The band is all zero outside
-  RowMin..RowMax of each row and is left all zero again; RowBuf holds
-  BgCol between rows, so only the span a row's runs touched (3 set-up
-  pixels to the left, GAP pixels to the right) is restored. }
-{ the red wave under unknown words: solid pixels in the two rows
-  below the descenders, where the line has no text, so RowBuf holds
-  only the background there and no run of the encoder is touched;
-  Off puts the background back }
-PROCEDURE UlPoke(R : Integer; On : Boolean);
-VAR K, X, Lo, Hi : Integer;
-BEGIN
-  if (UlN = 0) or (R < UlRow) or (R > UlRow + 1) then Exit;
-  Lo := SCR_W;  Hi := -1;
-  if RowMax[R] >= 0 then
-  begin
-    Lo := RowMin[R] - 4;  Hi := RowMax[R] + GAP + 1;
-  end;
-  for K := 0 to UlN - 1 do
-    for X := UlA[K] to UlB[K] do
-      if ((X < Lo) or (X > Hi)) and (((X AND 2) = 0) = (R = UlRow)) then
-        if On then RowBuf[X] := UL_C else RowBuf[X] := BgCol[X];
-END;
-
-PROCEDURE EmitBand(Y, Rows : Integer);
-VAR
-  R, S, Last, A, B, Lo, Hi : Integer;
-  Show : Boolean;
-BEGIN
-  BuildSegs;
-  Move(BgCol, RowBuf, SCR_W);
-  for R := 0 to Rows - 1 do
-  begin
-    Show := (Y + R >= ClipLo) and (Y + R <= ClipHi);
-    if RowMax[R] < 0 then
-    begin
-      UlPoke(R, True);
-      if EmitTo <> NIL then Move(RowBuf, EmitTo^[R], SCR_W);
-      if Show then PutRow(Y + R, RowBuf);
-      UlPoke(R, False);
-    end
-    else
-    begin
-      Lo := RowMin[R];  Hi := RowMax[R] + GAP;
-      if Hi > SCR_W - 1 then Hi := SCR_W - 1;
-      if Show or (EmitTo <> NIL) then
-      begin
-        Last := -1;
-        for S := 0 to NSeg - 1 do
-          if (SegS1[S] >= Lo) and (SegS0[S] <= Hi) then
-          begin
-            A := SegS0[S];  B := SegS1[S];
-            if A < Lo then A := Lo;
-            if B > Hi then B := Hi;
-            EncodeSeg(@BCov^[R], A, B, SegF[S], SegB[S], Last);
-          end;
-        UlPoke(R, True);
-        if EmitTo <> NIL then Move(RowBuf, EmitTo^[R], SCR_W);
-        if Show then PutRow(Y + R, RowBuf);
-      end;
-      A := Lo - 3;
-      if A < 0 then A := 0;
-      Move(BgCol[A], RowBuf[A], Hi - A + 1);
-      FillChar(BCov^[R][RowMin[R]], RowMax[R] - RowMin[R] + 1, 0);
-      RowMin[R] := SCR_W;  RowMax[R] := -1;
-      UlPoke(R, False);
-    end;
-  end;
-END;
-
-{ Encode only the slots EmitClrA..B (their coverage is in the band)
-  into the stored rows Rows^ and write those rows.  The encoder works
-  in RowBuf, so the span from the first slot to the last is copied in
-  and out; PutRow then checks only that span's chunks and writes what
-  changed.  A slot must start 4 px left of its text and end GAP + 1
-  right of it, with nothing but background around it: then the
-  encoder, which keeps no state over 4 empty pixels, gives the same
-  bytes as when the whole row is encoded.  Rows no text of the bar has
-  reached (StatInk) are background in every slot and are skipped. }
-PROCEDURE EmitSlots(Y, Rows : Integer; Dst : PBarRows);
-VAR
-  R, S, K, Last, A, B, Lo, Hi, SA, SB : Integer;
-BEGIN
-  BuildSegs;
-  SA := SCR_W;  SB := 0;
-  for K := 0 to EmitClrN - 1 do
-  begin
-    if EmitClrA[K] < SA then SA := EmitClrA[K];
-    if EmitClrB[K] > SB then SB := EmitClrB[K];
-  end;
-  if SA > SB then Exit;
-  PutC0 := SA DIV CHUNK;  PutC1 := SB DIV CHUNK;
-  for R := 0 to Rows - 1 do
-  if StatInk[R] or (RowMax[R] >= 0) then   { else all background, as before }
-  begin
-    StatInk[R] := True;
-    Move(Dst^[R][SA], RowBuf[SA], SB - SA + 1);
-    for K := 0 to EmitClrN - 1 do
-      FillChar(RowBuf[EmitClrA[K]], EmitClrB[K] - EmitClrA[K] + 1,
-               BgCol[EmitClrA[K]]);
-    if RowMax[R] >= 0 then
-    begin
-      Lo := RowMin[R];  Hi := RowMax[R] + GAP;
-      if Hi > SB then Hi := SB;
-      Last := -1;
-      for S := 0 to NSeg - 1 do
-        if (SegS1[S] >= Lo) and (SegS0[S] <= Hi) then
-        begin
-          A := SegS0[S];  B := SegS1[S];
-          if A < Lo then A := Lo;
-          if B > Hi then B := Hi;
-          EncodeSeg(@BCov^[R], A, B, SegF[S], SegB[S], Last);
-        end;
-      FillChar(BCov^[R][RowMin[R]], RowMax[R] - RowMin[R] + 1, 0);
-      RowMin[R] := SCR_W;  RowMax[R] := -1;
-    end;
-    Move(RowBuf[SA], Dst^[R][SA], SB - SA + 1);
-    Move(BgCol[SA], RowBuf[SA], SB - SA + 1);
-    PutRow(Y + R, Dst^[R]);
-  end;
-  PutC0 := 0;  PutC1 := NCHUNK - 1;
-END;
-
-PROCEDURE CoverSpan(R, X0, X1 : Integer);
-BEGIN
-  if X0 < RowMin[R] then RowMin[R] := X0;
-  if X1 > RowMax[R] then RowMax[R] := X1;
-END;
-
-{ add glyph G of set data D with its origin at band column GX, row
-  Base (clipped to Rows), and widen the rows' covered spans }
-PROCEDURE PutGlyph(D : PSetData; G : PGlyph; GX, Base, Rows : Integer);
-VAR R0, R1, R, GW, GE : Integer;
-BEGIN
-  GW := G^.W;
-  if (GW = 0) or (G^.H = 0) then Exit;
-  GX := GX + G^.Left;
-  GE := GX + GW - 1;
-  if (GX < 0) or (GE >= SCR_W) then Exit;
-  R0 := Base - G^.Top;  R1 := R0 + G^.H - 1;
-  if R1 > Rows - 1 then R1 := Rows - 1;
-  if R0 < 0 then R := -R0 else R := 0;
-  if R0 < 0 then R0 := 0;
-  if R1 < R0 then Exit;
-  BlitGlyph(@D^[G^.Bm + R * GW], @BCov^[R0][GX], GW, R1 - R0 + 1);
-  for R := R0 to R1 do
-  begin
-    if GX < RowMin[R] then RowMin[R] := GX;
-    if GE > RowMax[R] then RowMax[R] := GE;
-  end;
-END;
-
-{ draw S at pen X (pixels), colour codes: ~ + hex digit = colour,
-  ^ = bold on/off; returns the new pen }
-FUNCTION BandText(X, Base, Rows : Integer; Col : Byte; S : STRING) : Integer;
-VAR
-  I, X0, X1 : Integer;
-  Pen : Word;                      { 1/64 pixel }
-  Bold : Boolean;
-  C : Char;
-  D : PSetData;
-  G : PGlyph;
-BEGIN
-  Pen := X * 64;  Bold := False;
-  I := 1;
-  while I <= Length(S) do
-  begin
-    C := S[I];
-    if (C = '~') and (I < Length(S)) then
-    begin
-      C := UpCase(S[I + 1]);
-      if C <= '9' then Col := Ord(C) - Ord('0') else Col := Ord(C) - Ord('A') + 10;
-      Inc(I);
-    end
-    else if C = '^' then
-      Bold := not Bold
-    else
-    begin
-      if (C >= ' ') and (C <= '~') then
-      begin
-        if Bold then D := SD(UiBold) else D := SD(UiSet);
-        G := @PGlyphs(D)^[Ord(C) - 32];
-        X0 := (Pen + 32) SHR 6;
-        X1 := (Pen + G^.Adv + 32) SHR 6;
-        if (X1 > X0) and (X1 <= SCR_W) then FillChar(FgCol[X0], X1 - X0, Col);
-        if C <> ' ' then PutGlyph(D, G, X0, Base, Rows);
-        Pen := Pen + G^.Adv;
-      end;
-    end;
-    Inc(I);
-  end;
-  BandText := (Pen + 32) SHR 6;
-END;
-
-FUNCTION UiWidth(S : STRING) : Integer;
-VAR
-  I : Integer;
-  Pen : LongInt;
-  Bold : Boolean;
-BEGIN
-  Pen := 0;  Bold := False;  I := 1;
-  while I <= Length(S) do
-  begin
-    if (S[I] = '~') and (I < Length(S)) then Inc(I)
-    else if S[I] = '^' then Bold := not Bold
-    else if Bold then Pen := Pen + Adv64(UiBold, S[I])
-    else Pen := Pen + Adv64(UiSet, S[I]);
-    Inc(I);
-  end;
-  UiWidth := Integer((Pen + 32) DIV 64);
-END;
-
-{ a bar: Left from the left edge, Right flush right }
-PROCEDURE DrawBar(Y : Integer; Left, Right : STRING);
-VAR Dummy : Integer;
-BEGIN
-  StatOk := False;                   { a prompt over the status bar }
-  FillChar(BgCol, SCR_W, BAR_C);
-  FillChar(FgCol, SCR_W, C_WHITE);
-  Dummy := BandText(8, 13, BAR_H, C_WHITE, Left);
-  if Right <> '' then
-    Dummy := BandText(SCR_W - 8 - UiWidth(Right), 13, BAR_H, C_WHITE, Right);
-  EmitBand(Y, BAR_H);
-END;
-
-PROCEDURE FillBg(Y0, Y1 : Integer);
-VAR Y : Integer;
-BEGIN
-  Move(PageBg, RowBuf, SCR_W);
-  for Y := Y0 to Y1 do
-    if (Y >= 0) and (Y < SCR_H) then PutRow(Y, RowBuf);
-END;
-
-{ ===============================================================
-  Layout
-  =============================================================== }
-FUNCTION LayoutLine(P : Word; VAR L : TLine) : Boolean;
-VAR
-  I, E, Brk : Word;
-  Pen, A : LongInt;
-  C : Char;
-  MA, MD, SI : Integer;
-  EndPara, Fin, Done : Boolean;
-BEGIN
-  L.Start := P;  L.Img := -1;  EndPara := False;  Fin := False;
-  L.Gap := 0;  L.Pg := 0;
-  if P >= TLen then
-  begin
-    { empty last line, in the style of the paragraph mark before it }
-    L.Len := 0;  Fin := True;
-    if (P > 0) and (Txt^[P - 1] = CH_PARA) then SI := SetOfAttr(Att^[P - 1])
-    else SI := SetOfAttr(CurAttr);
-    MA := Hdr[SI].Asc;  MD := -Hdr[SI].Desc;
-    L.H := MA + MD + LEAD;  L.Base := MA + 1;  L.Desc := MD;
-  end
-  else if Txt^[P] = CH_IMG then
-  begin
-    L.Img := Att^[P];
-    L.Len := 1;
-    if (P + 1 < TLen) and (Txt^[P + 1] = CH_PARA) then L.Len := 2;
-    if (L.Img < MAX_IMG) and Img[L.Img].Used then
-      L.H := Img[L.Img].H + 2 * IMG_PAD
-    else
-      L.H := 24;
-    L.Base := 0;  L.Desc := 0;
-    Fin := (P + 1 >= TLen);
-  end
-  else
-  begin
-    Pen := 0;  Brk := $FFFF;  I := P;  Done := False;  E := P;
-    while not Done do
-    begin
-      if I >= TLen then
-      begin
-        E := TLen;  Fin := True;  Done := True;
-      end
-      else
-      begin
-        C := Txt^[I];
-        if C = CH_PARA then
-        begin
-          E := I + 1;  EndPara := True;  Done := True;
-        end
-        else if C = CH_IMG then
-        begin
-          E := I;  Done := True;
-        end
-        else
-        begin
-          A := Adv64(SetOfAttr(Att^[I]), C);
-          if (C <> ' ') and (Pen + A > LongInt(TXT_W) * 64) and (I > P) then
-          begin
-            if Brk <> $FFFF then E := Brk + 1 else E := I;
-            Done := True;
-          end
-          else
-          begin
-            if C = ' ' then Brk := I;
-            Pen := Pen + A;
-            Inc(I);
-          end;
-        end;
-      end;
-    end;
-    L.Len := E - P;
-    MA := 0;  MD := 0;
-    for I := P to E - 1 do
-    begin
-      SI := SetOfAttr(Att^[I]);
-      if Hdr[SI].Asc > MA then MA := Hdr[SI].Asc;
-      if -Hdr[SI].Desc > MD then MD := -Hdr[SI].Desc;
-    end;
-    L.H := MA + MD + LEAD;
-    if EndPara then L.H := L.H + PARA_GAP;
-    L.Base := MA + 1;  L.Desc := MD;
-  end;
-  LayoutLine := Fin;
-END;
-
-PROCEDURE MarkDirty(A, B : Integer);
-BEGIN
-  if A < 0 then A := 0;
-  if B >= NLines then B := NLines - 1;
-  if B < A then Exit;
-  if DirtyA < 0 then
-  begin
-    DirtyA := A;  DirtyB := B;
-  end
-  else
-  begin
-    if A < DirtyA then DirtyA := A;
-    if B > DirtyB then DirtyB := B;
-  end;
-END;
-
-PROCEDURE MarkDirtyToEnd(A : Integer);
-BEGIN
-  MarkDirty(A, NLines - 1);
-  DirtyEnd := True;
-END;
-
-{ Break lines A.. into pages (lines are never split): a line that
-  does not fit below the ones before it starts a page and gets the
-  break gap on screen.  Stops where a page starts as it did before,
-  from line Fresh on (lines before Fresh have new layouts).  A line
-  whose gap changes is redrawn, with everything below it. }
-PROCEDURE Paginate(A, Fresh : Integer);
-VAR
-  I, P : Integer;
-  Y : LongInt;
-  G : Byte;
-  CH : Word;
-BEGIN
-  if A >= NLines then Exit;
-  if A <= 0 then
-  begin
-    A := 0;  P := 0;
-  end
-  else
-  begin
-    P := Lines^[A - 1].Pg;
-    A := A - 1;
-    while (A > 0) and (Lines^[A - 1].Pg = P) do Dec(A);
-  end;
-  Y := 0;
-  I := A;
-  while I < NLines do
-  begin
-    CH := Lines^[I].H - Lines^[I].Gap;
-    if (Y > 0) and (Y + CH > BODY_H) then
-    begin
-      Inc(P);  Y := 0;
-    end;
-    if (Y = 0) and (P > 0) then G := PB_H else G := 0;
-    if (I >= Fresh) and (Y = 0) and (Lines^[I].Pg = P) and
-       (Lines^[I].Gap = G) and (I > A) then
-      I := NLines                  { the rest is as it was }
-    else
-    begin
-      if Lines^[I].Gap <> G then
-      begin
-        Lines^[I].H := CH + G;
-        Lines^[I].Gap := G;
-        MarkDirtyToEnd(I);
-        if (LayoutMin < 0) or (I < LayoutMin) then LayoutMin := I;
-      end;
-      Lines^[I].Pg := P;
-      Y := Y + CH;
-      Inc(I);
-    end;
-  end;
-END;
-
-PROCEDURE LayoutAll;
-VAR
-  P : Word;
-  Fin : Boolean;
-BEGIN
-  NLines := 0;  P := 0;
-  repeat
-    Fin := LayoutLine(P, Lines^[NLines]);
-    P := P + Lines^[NLines].Len;
-    Inc(NLines);
-  until Fin or (NLines >= MAX_LINES);
-  LayoutTouched := True;
-  LayoutMin := 0;
-  Paginate(0, 0);
-END;
-
-{ the line holding position P: the last line starting at or before P }
-FUNCTION LineOf(P : LongInt) : Integer;
-VAR Lo, Hi, Mid : Integer;
-BEGIN
-  Lo := 0;  Hi := NLines - 1;
-  while Lo < Hi do
-  begin
-    Mid := (Lo + Hi + 1) DIV 2;
-    if Lines^[Mid].Start <= P then Lo := Mid else Hi := Mid - 1;
-  end;
-  LineOf := Lo;
-END;
-
-{ text changed: old positions CS..CEOld-1 became Delta longer.  Lay
-  out again from the line before the change until a new line starts
-  where an old one did; the rest moves by Delta. }
-PROCEDURE Relayout(CS, CEOld : Word; Delta : Integer);
-VAR
-  I0, J, N, K, I : Integer;
-  P : Word;
-  Fin, Resync, Shift : Boolean;
-BEGIN
-  I0 := LineOf(CS);
-  if I0 > 0 then Dec(I0);
-  if (LayoutMin < 0) or (I0 < LayoutMin) then LayoutMin := I0;
-  P := Lines^[I0].Start;
-  J := I0 + 1;  N := 0;  Resync := False;
-  repeat
-    Fin := LayoutLine(P, Tmp^[N]);
-    P := P + Tmp^[N].Len;
-    Inc(N);
-    if not Fin then
-    begin
-      while (J < NLines) and ((Lines^[J].Start < CEOld) or
-            (LongInt(Lines^[J].Start) + Delta < P)) do Inc(J);
-      if (J < NLines) and (LongInt(Lines^[J].Start) + Delta = P) then
-        Resync := True;
-    end;
-  until Fin or Resync or (I0 + N >= MAX_LINES - 1);
-
-  if Resync then K := NLines - J else K := 0;
-  Shift := (not Resync) or (N <> J - I0);
-  if not Shift then
-    for I := 0 to N - 1 do
-      if Tmp^[I].H <> Lines^[I0 + I].H - Lines^[I0 + I].Gap then
-        Shift := True;
-  if K > 0 then
-  begin
-    Move(Lines^[J], Lines^[I0 + N], K * SizeOf(TLine));
-    for I := I0 + N to I0 + N + K - 1 do
-      Lines^[I].Start := Word(LongInt(Lines^[I].Start) + Delta);
-  end;
-  Move(Tmp^[0], Lines^[I0], N * SizeOf(TLine));
-  NLines := I0 + N + K;
-  LayoutTouched := True;
-  if Shift then MarkDirtyToEnd(I0) else MarkDirty(I0, I0 + N - 1);
-  Paginate(I0, I0 + N);
-END;
-
-{ ===============================================================
-  Positions and the cursor
-  =============================================================== }
-FUNCTION LineEndPos(I : Integer) : Word;
-VAR L : TLine;
-BEGIN
-  L := Lines^[I];
-  if L.Len = 0 then LineEndPos := L.Start
-  else if L.Img >= 0 then LineEndPos := L.Start + 1
-  else if (L.Start + L.Len >= TLen) and (Txt^[TLen - 1] <> CH_PARA) then
-    LineEndPos := TLen
-  else LineEndPos := L.Start + L.Len - 1;
-END;
-
-FUNCTION PenAt(I : Integer; P : Word) : Integer;
-VAR
-  Q : Word;
-  Pen : LongInt;
-BEGIN
-  Pen := 0;
-  Q := Lines^[I].Start;
-  while Q < P do
-  begin
-    Pen := Pen + Adv64(SetOfAttr(Att^[Q]), Txt^[Q]);
-    Inc(Q);
-  end;
-  PenAt := TXT_X0 + Integer((Pen + 32) DIV 64);
-END;
-
-FUNCTION PosAtX(I, X : Integer) : Word;
-VAR
-  L : TLine;
-  Q, EP : Word;
-  Pen, A : LongInt;
-  Found : Boolean;
-BEGIN
-  L := Lines^[I];
-  EP := LineEndPos(I);
-  if L.Img >= 0 then
-  begin
-    if X > TXT_X0 + TXT_W DIV 2 then PosAtX := EP else PosAtX := L.Start;
-    Exit;
-  end;
-  Pen := LongInt(TXT_X0) * 64;
-  Q := L.Start;  Found := False;
-  while (Q < EP) and not Found do
-  begin
-    A := Adv64(SetOfAttr(Att^[Q]), Txt^[Q]);
-    if (Pen + A DIV 2) DIV 64 >= X then Found := True
-    else
-    begin
-      Pen := Pen + A;
-      Inc(Q);
-    end;
-  end;
-  PosAtX := Q;
-END;
-
-FUNCTION HasSel : Boolean;
-BEGIN
-  HasSel := (SelA >= 0) and (SelA <> Cur);
-END;
-
-PROCEDURE SelRange(VAR A, B : Word);
-BEGIN
-  if SelA < Cur then
-  begin
-    A := SelA;  B := Cur;
-  end
-  else
-  begin
-    A := Cur;  B := SelA;
-  end;
-END;
-
-PROCEDURE UpdateTypeAttr;
-BEGIN
-  if (Cur > 0) and (Txt^[Cur - 1] >= ' ') then CurAttr := Att^[Cur - 1]
-  else if (Cur < TLen) and (Txt^[Cur] <> CH_IMG) then CurAttr := Att^[Cur]
-  else if (Cur > 0) and (Txt^[Cur - 1] = CH_PARA) then CurAttr := Att^[Cur - 1];
-END;
-
-{ ===============================================================
-  Spelling: the words of the text
-  =============================================================== }
-FUNCTION IsWC(C : Char) : Boolean;           { part of a word }
-BEGIN
-  IsWC := ((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or
-          ((C >= '0') and (C <= '9')) or (C = '''');
-END;
-
-{ the word A..B-1 (no word character on either side): one to mark?
-  Apostrophes around it are dropped (A, B move in).  Not checked, as
-  in most word processors: words with a digit, words in capitals
-  (NASA, EMS), parts of file names and addresses (a dot, @, /, \ or _
-  between it and a letter) and mono text. }
-FUNCTION BadWord(VAR A, B : Word) : Boolean;
-CONST
-  JOIN : SET OF Char = ['.', '@', '/', '\', '_'];
-VAR
-  S : STRING;
-  P : Word;
-  Low : Boolean;
-BEGIN
-  BadWord := False;
-  while (A < B) and (Txt^[A] = '''') do Inc(A);
-  while (B > A) and (Txt^[B - 1] = '''') do Dec(B);
-  if (B <= A) or (B - A > 40) then Exit;
-  if (Att^[A] AND A_CLS) = A_CLS then Exit;
-  Low := False;
-  for P := A to B - 1 do
-  begin
-    if (Txt^[P] >= '0') and (Txt^[P] <= '9') then Exit;
-    if (Txt^[P] >= 'a') and (Txt^[P] <= 'z') then Low := True;
-  end;
-  if not Low and (B - A > 1) then Exit;
-  if (A > 1) and (Txt^[A - 1] IN JOIN) and IsWC(Txt^[A - 2]) then Exit;
-  if (B + 1 < TLen) and (Txt^[B] IN JOIN) and IsWC(Txt^[B + 1]) then Exit;
-  S[0] := Chr(B - A);
-  Move(Txt^[A], S[1], B - A);
-  BadWord := not SpKnown(S);
-END;
-
-{ the words of a line to mark, into BadA/BadB; not the word the
-  cursor is in or at the end of: that one is still being typed }
-PROCEDURE FindBad(VAR L : TLine);
-VAR P, E, A, B : Word;
-BEGIN
-  NBad := 0;
-  if not SpellOn or (L.Len = 0) or (L.Img >= 0) then Exit;
-  P := L.Start;  E := L.Start + L.Len;
-  while (P > 0) and IsWC(Txt^[P]) and IsWC(Txt^[P - 1]) do Dec(P);
-  while P < E do
-    if IsWC(Txt^[P]) then
-    begin
-      A := P;
-      while (P < TLen) and IsWC(Txt^[P]) do Inc(P);
-      B := P;
-      if ((Cur < A) or (Cur > B)) and (NBad < MAX_BAD) then
-        if BadWord(A, B) then
-        begin
-          BadA[NBad] := A;  BadB[NBad] := B;  Inc(NBad);
-        end;
-    end
-    else
-      Inc(P);
-END;
-
-PROCEDURE Beep;
-BEGIN
-  Inc(BeepN);
-  {$IFDEF HARDWARE}
-  if not ScriptOn then
-  begin
-    Sound(880);
-    BeepT := GetTicks;  Beeping := True;
-  end;
-  {$ENDIF}
-END;
-
-{ a word was ended by typing (a space, punctuation, Enter) after
-  position E: beep if it is not known, as 1st Word Plus did }
-PROCEDURE CheckTyped(E : Word);
-VAR A : Word;
-    S : STRING;
-BEGIN
-  if not SpellOn then Exit;
-  A := E;
-  while (A > 0) and IsWC(Txt^[A - 1]) do Dec(A);
-  if (A < E) and BadWord(A, E) then
-  begin
-    Beep;
-    S[0] := Chr(E - A);
-    Move(Txt^[A], S[1], E - A);
-    Msg := 'Not in the dictionary: ' + S + '   F10 suggests';
-  end;
-END;
-
-{ ===============================================================
-  Drawing lines
-  =============================================================== }
-{ row Y of image S: in EMS mapped at physical page 3 (rows never cross
-  a page), else in the heap }
-FUNCTION ImgRow(S, Y : Integer) : Pointer;
-BEGIN
-  if Img[S].EH <> 0 then
-  begin
-    if EmsMap(Img[S].EH, 3, Word(Y) DIV Img[S].RPP) then;
-    ImgRow := EmsPtr(3, (Word(Y) MOD Img[S].RPP) * Img[S].W);
-  end
-  else
-    ImgRow := @Img[S].Enc^[LongInt(Y) * Img[S].W];
-END;
-
-PROCEDURE RenderImageLine(I, Y, Rows : Integer);
-VAR
-  L : TLine;
-  R, IR, X0, W, CX : Integer;
-  Sel : Boolean;
-  SA, SB : Word;
-BEGIN
-  L := Lines^[I];
-  Sel := False;
-  if HasSel then
-  begin
-    SelRange(SA, SB);
-    Sel := (L.Start >= SA) and (L.Start < SB);
-  end;
-  W := 0;  X0 := TXT_X0;
-  if (L.Img < MAX_IMG) and Img[L.Img].Used then
-  begin
-    W := Img[L.Img].W;
-    X0 := TXT_X0 + (TXT_W - W) DIV 2;
-  end;
-  CX := -1;
-  if I = CurLineIdx then
-    if Cur = L.Start then CX := X0 - 6 else CX := X0 + W + 5;
-  for R := 0 to Rows - 1 do
-  if (Y + R >= ClipLo) and (Y + R <= ClipHi) then
-  begin
-    Move(PageBg, RowBuf, SCR_W);
-    IR := R - IMG_PAD;
-    if W > 0 then
-    begin
-      if Sel and (IR >= -3) and (IR < Img[L.Img].H + 3) then
-        FillChar(RowBuf[X0 - 3], W + 6, SEL_C);
-      if (IR >= 0) and (IR < Img[L.Img].H) then
-        Move(ImgRow(L.Img, IR)^, RowBuf[X0], W);
-      if (CX >= 0) and (IR >= 0) and (IR < Img[L.Img].H) then
-        RowBuf[CX] := C_BLACK;
-    end
-    else if (R >= 2) and (R < L.H - L.Gap - 2) then
-    begin
-      FillChar(RowBuf[TXT_X0], TXT_W, C_LGRAY);
-      if CX >= 0 then RowBuf[TXT_X0 + 2] := C_BLACK;
-    end;
-    PutRow(Y + R, RowBuf);
-  end;
-END;
-
-PROCEDURE RenderLine(I, Y, Avail : Integer);
-VAR
-  L : TLine;
-  Rows, CurX, X0, X1, R : Integer;
-  P, SA, SB : Word;
-  Pen : Word;                      { 1/64 pixel }
-  D : PSetData;
-  G : PGlyph;
-  Sel : Boolean;
-  C : Char;
-  A : Byte;
-  BI : Integer;
-BEGIN
-  L := Lines^[I];
-  if L.Gap > 0 then
-  begin
-    { a page break: the desk between the two sheets }
-    FillChar(RowBuf, SCR_W, DESK_C);
-    for R := 0 to L.Gap - 1 do
-      if (R < Avail) and (Y + R >= ClipLo) and (Y + R <= ClipHi) then
-        PutRow(Y + R, RowBuf);
-    Y := Y + L.Gap;  Avail := Avail - L.Gap;
-    L.H := L.H - L.Gap;
-  end;
-  Rows := L.H;
-  if Rows > Avail then Rows := Avail;
-  if Rows <= 0 then Exit;
-  if L.Img >= 0 then
-  begin
-    RenderImageLine(I, Y, Rows);
-    Exit;
-  end;
-  if Rows > BAND_MAX then Rows := BAND_MAX;
-  Move(PageBg, BgCol, SCR_W);
-  if L.Len > 0 then A := Att^[L.Start] else A := CurAttr;
-  FillChar(FgCol, SCR_W, A AND 15);
-  Sel := HasSel;
-  if Sel then SelRange(SA, SB);
-
-  FindBad(L);
-  BI := 0;  UlN := 0;
-  UlRow := L.Base + L.Desc;
-  Pen := TXT_X0 * 64;
-  CurX := -1;
-  if L.Len > 0 then
-  for P := L.Start to L.Start + L.Len - 1 do
-  begin
-    if (P = Cur) and (I = CurLineIdx) then CurX := (Pen + 32) SHR 6;
-    C := Txt^[P];
-    A := Att^[P];
-    X0 := (Pen + 32) SHR 6;
-    if (C >= ' ') and (C <= '~') then
-    begin
-      D := SD(SetIdx[A SHR 4]);
-      G := @PGlyphs(D)^[Ord(C) - 32];
-      X1 := (Pen + G^.Adv + 32) SHR 6;
-      if X1 > PAGE_X1 then X1 := PAGE_X1;
-      if X1 > X0 then
-      begin
-        if Sel and (P >= SA) and (P < SB) then
-          FillChar(BgCol[X0], X1 - X0, SEL_C);
-        FillChar(FgCol[X0], X1 - X0, A AND 15);
-        while (BI < NBad) and (P >= BadB[BI]) do Inc(BI);
-        if (BI < NBad) and (P >= BadA[BI]) then
-          if (UlN > 0) and (UlB[UlN - 1] >= X0 - 1) then UlB[UlN - 1] := X1 - 1
-          else if UlN < MAX_BAD then
-          begin
-            UlA[UlN] := X0;  UlB[UlN] := X1 - 1;  Inc(UlN);
-          end;
-      end;
-      if C <> ' ' then PutGlyph(D, G, X0, L.Base, Rows);
-      Pen := Pen + G^.Adv;
-    end
-    else if (C = CH_PARA) and Sel and (P >= SA) and (P < SB) and
-            (X0 + 5 < PAGE_X1) then
-      FillChar(BgCol[X0], 5, SEL_C);
-  end;
-  if (I = CurLineIdx) and (CurX < 0) then CurX := (Pen + 32) SHR 6;
-  if (I = CurLineIdx) and (CurX >= PAGE_X0) and (CurX <= PAGE_X1) then
-  begin
-    for R := 1 to L.Base + L.Desc - 1 do
-      if R < Rows then
-      begin
-        BCov^[R][CurX] := 32;
-        CoverSpan(R, CurX, CurX);
-      end;
-    FgCol[CurX] := CurAttr AND 15;
-  end;
-  EmitBand(Y, Rows);
-  UlN := 0;
-END;
-
-{ a key name in the status bar }
-FUNCTION KeyTag(S : STRING) : STRING;
-BEGIN
-  KeyTag := '~e^' + S + '^~f';
-END;
-
-{ The only bar: where the cursor is on the left; on the right a
-  message, or the style being typed and the keys that fit the
-  situation, as many as there is room for, and always F1 for help. }
-{ The only bar, laid out like WordPerfect's: on the left the file
-  name, F1 for help, then a message or the keys that fit the
-  situation, as many as there is room for; on the right the style
-  being typed and the position.  The numbers sit in fields sized for
-  their widest value (digits are all one width), so nothing moves
-  while typing. }
-PROCEDURE DrawStatus;
-CONST
-  MAXH = 7;
-  NF = 5;                          { Col, Ln, Pg, sel, ms }
-  FixW : ARRAY[0..NF - 1] OF Integer = (-1, -1, -1, -1, -1);
-VAR
-  L, R, H, C : STRING;
-  Hint : ARRAY[0..MAXH - 1] OF STRING[60];
-  I, NH, X, XR, Dummy : Integer;
-  ShowMs : Boolean;
-  F : ARRAY[0..NF - 1] OF STRING[20];
-  FX, FW : ARRAY[0..NF - 1] OF Integer;
-  K : STRING;
-  M : Integer;
-  Same : Boolean;
-BEGIN
-  if DocName = '' then L := '^(new)^' else L := '^' + DocName + '^';
-  if Modified then L := L + '*';
-  L := L + '   ' + KeyTag('F1') + ' help';
-  R := CLS_NAME[CurAttr SHR 6];
-  if CurAttr AND A_BOLD <> 0 then R := R + ' Bold';
-  if CurAttr AND A_ITAL <> 0 then R := R + ' Italic';
-  R := R + ' ' + COL_NAME[CurAttr AND 15];
-  ShowMs := False;
-  {$IFDEF HARDWARE}
-  ShowMs := not CegDumpOn and not ScriptOn;   { scripts compare bars }
-  {$ENDIF}
-  { what decides the bar apart from the fields: when it is as last
-    drawn, the hints need not be measured again }
-  if Msg <> '' then M := 1
-  else if MarkMode then M := 2
-  else if HasSel then M := 3
-  else if Lines^[CurLineIdx].Img >= 0 then M := 4
-  else M := 5;
-  K := L + #0 + R + #0 + Chr(M) + Chr(Ord(ShowMs)) + Msg;
-  Same := StatOk and (K = StatK);
-  NH := 0;
-  if Same then
-  else if Msg <> '' then
-  begin
-    Hint[0] := '~e' + Msg;
-    NH := 1;
-  end
-  else if MarkMode then
-  begin
-    Hint[0] := KeyTag('Arrows') + ' select';
-    Hint[1] := KeyTag('Alt+M') + ' stop';
-    Hint[2] := KeyTag('Ctrl+X C') + ' cut copy';
-    NH := 3;
-  end
-  else if HasSel then
-  begin
-    Hint[0] := KeyTag('Ctrl+X C') + ' cut copy';
-    Hint[1] := KeyTag('Alt+B I C') + ' bold italic colour';
-    Hint[2] := KeyTag('F5-F8') + ' style';
-    Hint[3] := KeyTag('Del') + ' delete';
-    NH := 4;
-  end
-  else if Lines^[CurLineIdx].Img >= 0 then
-  begin
-    Hint[0] := KeyTag('Del Bksp') + ' remove image';
-    Hint[1] := KeyTag('Enter') + ' new line';
-    Hint[2] := KeyTag('Alt+G') + ' gamma';
-    NH := 3;
-  end
-  else
-  begin
-    Hint[0] := KeyTag('F2') + ' save';
-    Hint[1] := KeyTag('F3') + ' open';
-    Hint[2] := KeyTag('Shift+F7') + ' print';
-    Hint[3] := KeyTag('F10') + ' spelling';
-    Hint[4] := KeyTag('F4') + ' image';
-    Hint[5] := KeyTag('F5-F8') + ' style';
-    Hint[6] := KeyTag('Alt+B I C') + ' bold italic colour';
-    NH := 7;
-  end;
-  { positions: the fields from the right edge, the style left of
-    them, the hints from after the name }
-  if FixW[0] < 0 then
-  begin
-    FixW[0] := UiWidth('Col 000');  FixW[1] := UiWidth('Ln 0000/0000');
-    FixW[2] := UiWidth('Pg 000');  FixW[3] := UiWidth('mark');
-    FixW[4] := UiWidth('0000 ms');
-  end;
-  for I := 0 to NF - 1 do FW[I] := FixW[I];
-  FX[0] := SCR_W - 8 - FW[0];
-  for I := 1 to NF - 1 do FX[I] := FX[I - 1] - 10 - FW[I];
-  if ShowMs then XR := FX[4] else XR := FX[3];
-  H := '';  I := 0;  X := 0;
-  if not Same then
-  begin
-    XR := XR - 14 - UiWidth(R);
-    X := 16 + UiWidth(L) + 20;
-  end;
-  while I < NH do
-  begin
-    if H = '' then C := Hint[I] else C := H + '   ' + Hint[I];
-    if X + UiWidth(C) + 16 <= XR then
-    begin
-      H := C;  Inc(I);
-    end
-    else
-      I := NH;
-  end;
-  F[0] := 'Col ' + IntStr(LongInt(Cur) - Lines^[CurLineIdx].Start + 1);
-  F[1] := 'Ln ' + IntStr(CurLineIdx + 1) + '/' + IntStr(NLines);
-  F[2] := 'Pg ' + IntStr(Lines^[CurLineIdx].Pg + 1);
-  if HasSel then F[3] := 'sel'
-  else if MarkMode then F[3] := 'mark'
-  else F[3] := '';
-  if LastMs > 9999 then F[4] := '9999 ms' else F[4] := IntStr(LastMs) + ' ms';
-  if not ShowMs then F[4] := '';
-  FillChar(BgCol, SCR_W, BAR_C);
-  FillChar(FgCol, SCR_W, C_WHITE);
-  if Same then
-  begin
-    { only fields changed: encode just their slots into the bar as it
-      was (fields are 10 px apart, so runs never cross them) }
-    EmitClrN := 0;
-    for I := 0 to NF - 1 do
-      if F[I] <> StatS[I] then
-      begin
-        if F[I] <> '' then Dummy := BandText(FX[I], 13, BAR_H, C_WHITE, F[I]);
-        EmitClrA[EmitClrN] := FX[I] - 4;
-        EmitClrB[EmitClrN] := FX[I] + FW[I] + GAP + 1;
-        if EmitClrB[EmitClrN] > SCR_W - 1 then EmitClrB[EmitClrN] := SCR_W - 1;
-        Inc(EmitClrN);
-        StatS[I] := F[I];
-      end;
-    if EmitClrN > 0 then
-    begin
-      EmitSlots(STAT_Y, BAR_H, StatRows);
-      EmitClrN := 0;
-    end;
-  end
-  else
-  begin
-    for I := 0 to NF - 1 do
-    begin
-      if F[I] <> '' then Dummy := BandText(FX[I], 13, BAR_H, C_WHITE, F[I]);
-      StatS[I] := F[I];
-    end;
-    Dummy := BandText(XR, 13, BAR_H, C_WHITE, R);
-    Dummy := BandText(8, 13, BAR_H, C_WHITE, L);
-    if H <> '' then Dummy := BandText(X, 13, BAR_H, C_WHITE, H);
-    for I := 0 to BAR_H - 1 do StatInk[I] := RowMax[I] >= 0;
-    EmitTo := StatRows;
-    EmitBand(STAT_Y, BAR_H);
-    EmitTo := NIL;
-    StatK := K;
-    StatOk := True;
-  end;
-END;
-
-{ the row of the top line: the page's top margin shows above line 0 }
-FUNCTION FirstY : Integer;
-BEGIN
-  if TopLine = 0 then FirstY := DOC_Y0 + TOP_GAP else FirstY := DOC_Y0;
-END;
-
-{ how many rows the document moves up when the top line goes from A
-  to B (negative: down); stops counting at DOC_H }
-FUNCTION ViewDelta(A, B : Integer) : LongInt;
-VAR
-  I, Lo, Hi : Integer;
-  D : LongInt;
-BEGIN
-  if A < B then
-  begin
-    Lo := A;  Hi := B;
-  end
-  else
-  begin
-    Lo := B;  Hi := A;
-  end;
-  D := 0;
-  if Lo = 0 then D := TOP_GAP;
-  I := Lo;
-  while (I < Hi) and (D < DOC_H) do
-  begin
-    D := D + Lines^[I].H;
-    Inc(I);
-  end;
-  if A > B then D := -D;
-  ViewDelta := D;
-END;
-
-{ Draw what changed.  A new top line scrolls in hardware when the lines
-  between the old and the new top line kept their layout: the window
-  start moves by their height, the rows that come into view (E0..E1)
-  are drawn beyond the old window, and ShowBase shows them at once.
-  When the window would leave VRAM it starts again (a rebase: a full
-  redraw), with room to go on in the same direction. }
-PROCEDURE Redraw;
-VAR
-  I, E0, E1, Y0, Lo : Integer;
-  Y, T0, D : LongInt;
-BEGIN
-  T0 := GetTicks;
-  E0 := 1;  E1 := 0;
-  if (TopLine <> DrawnTop) and not FullRedraw then
-  begin
-    if ((LayoutMin < 0) or ((LayoutMin >= TopLine) and
-        (LayoutMin >= DrawnTop))) and
-       (TopLine < NLines) and (DrawnTop < NLines) then
-      D := ViewDelta(DrawnTop, TopLine)
-    else
-      D := DOC_H;
-    if Abs(D) >= DOC_H then FullRedraw := True
-    else if (VBase + D < VB_MIN) or (VBase + D > VbMax) then
-    begin
-      if D > 0 then VBase := VB_MIN + VB_ROOM
-      else VBase := VbMax - VB_ROOM;
-      ForgetDoc;
-      ShowBase;                    { then draw it in view }
-      Inc(Rebases);
-      FullRedraw := True;
-    end
-    else
-    begin
-      VBase := VBase + Integer(D);
-      if D > 0 then
-      begin
-        E0 := DOC_H - Integer(D);  E1 := DOC_Y1;
-      end
-      else
-      begin
-        E0 := 0;  E1 := -Integer(D) - 1;
-      end;
-      for I := E0 to E1 do RowKnown[Slot(I)] := False;
-    end;
-  end;
-  if FullRedraw then
-  begin
-    E0 := DOC_Y0;  E1 := DOC_Y1;
-  end;
-  Y0 := FirstY;
-  if (E0 <= E1) and (E0 < Y0) then
-    if E1 < Y0 - 1 then FillBg(E0, E1) else FillBg(E0, Y0 - 1);
-  Y := Y0;
-  I := TopLine;
-  while (I < NLines) and (Y <= DOC_Y1) do
-  begin
-    if (DirtyA >= 0) and (I >= DirtyA) and (DirtyEnd or (I <= DirtyB)) then
-      RenderLine(I, Integer(Y), DOC_Y1 - Integer(Y) + 1)
-    else if (Y <= E1) and (Y + Lines^[I].H - 1 >= E0) then
-    begin
-      { only scrolled into view: emit just the rows that came in }
-      ClipLo := E0;  ClipHi := E1;
-      RenderLine(I, Integer(Y), DOC_Y1 - Integer(Y) + 1);
-      ClipLo := 0;  ClipHi := SCR_H - 1;
-    end;
-    Y := Y + Lines^[I].H;
-    Inc(I);
-  end;
-  if Y <= DOC_Y1 then
-    if DirtyEnd or FullRedraw then FillBg(Integer(Y), DOC_Y1)
-    else if E0 <= E1 then
-    begin
-      if Y > E0 then Lo := Integer(Y) else Lo := E0;
-      if Lo <= E1 then FillBg(Lo, E1);
-    end;
-  ShowBase;
-  DrawnTop := TopLine;  LayoutMin := -1;
-  DirtyA := -1;  DirtyB := -1;  DirtyEnd := False;  FullRedraw := False;
-  LastMs := (GetTicks - T0) * 55;
-  DrawStatus;
-END;
-
-{ the highest top line that still fills the document area }
-FUNCTION MaxTop : Integer;
-VAR
-  I : Integer;
-  H : LongInt;
-BEGIN
-  I := NLines;  H := 0;
-  while (I > 0) and (H + Lines^[I - 1].H <= DOC_Y1 - DOC_Y0 - TOP_GAP + 1) do
-  begin
-    Dec(I);
-    H := H + Lines^[I].H;
-  end;
-  MaxTop := I;
-END;
-
-PROCEDURE EnsureVisible;
-VAR Y : LongInt;
-    I : Integer;
-BEGIN
-  CurLineIdx := LineOf(Cur);
-  if TopLine > NLines - 1 then
-  begin
-    TopLine := NLines - 1;
-  end;
-  if CurLineIdx < TopLine then
-  begin
-    TopLine := CurLineIdx;
-  end
-  else
-  begin
-    Y := FirstY;
-    for I := TopLine to CurLineIdx do Y := Y + Lines^[I].H;
-    while (Y > DOC_Y1 + 1) and (TopLine < CurLineIdx) do
-    begin
-      Y := Y - Lines^[TopLine].H;
-      if TopLine = 0 then Y := Y - TOP_GAP;
-      Inc(TopLine);
-    end;
-  end;
-END;
-
-{ ===============================================================
-  Editing
-  =============================================================== }
-FUNCTION InsertAt(P : Word; VAR S; VAR A; N : Word) : Boolean;
-BEGIN
-  InsertAt := False;
-  if N = 0 then Exit;
-  if LongInt(TLen) + N > MAX_TEXT then
-  begin
-    Msg := 'The document is full';
-    Exit;
-  end;
-  if NLines > MAX_LINES - 50 then
-  begin
-    Msg := 'Too many lines';
-    Exit;
-  end;
-  Move(Txt^[P], Txt^[P + N], TLen - P);
-  Move(Att^[P], Att^[P + N], TLen - P);
-  Move(S, Txt^[P], N);
-  Move(A, Att^[P], N);
-  TLen := TLen + N;
-  Relayout(P, P, N);
-  Modified := True;
-  InsertAt := True;
-END;
-
-PROCEDURE DeleteAt(P, N : Word);
-BEGIN
-  if N = 0 then Exit;
-  if P + N > TLen then N := TLen - P;
-  Move(Txt^[P + N], Txt^[P], TLen - P - N);
-  Move(Att^[P + N], Att^[P], TLen - P - N);
-  TLen := TLen - N;
-  Relayout(P, P + N, -Integer(N));
-  Modified := True;
-END;
-
-PROCEDURE DeleteSel;
-VAR A, B : Word;
-BEGIN
-  if not HasSel then Exit;
-  SelRange(A, B);
-  DeleteAt(A, B - A);
-  Cur := A;
-  SelA := -1;
-END;
-
-PROCEDURE TypeChar(C : Char; A : Byte);
-BEGIN
-  DeleteSel;
-  if InsertAt(Cur, C, A, 1) then Inc(Cur);
-END;
-
-{ set Mask bits of the attributes in A..B-1 to Value (images keep
-  their slot number) }
-PROCEDURE SetAttrs(A, B : Word; Mask, Value : Byte);
-VAR P : Word;
-BEGIN
-  if B <= A then Exit;
-  for P := A to B - 1 do
-    if Txt^[P] <> CH_IMG then
-      Att^[P] := (Att^[P] AND NOT Mask) OR (Value AND Mask);
-  Relayout(A, B, 0);
-  Modified := True;
-END;
-
-FUNCTION ParaStart(P : Word) : Word;
-BEGIN
-  while (P > 0) and (Txt^[P - 1] <> CH_PARA) and (Txt^[P - 1] <> CH_IMG) do
-    Dec(P);
-  ParaStart := P;
-END;
-
-FUNCTION ParaEnd(P : Word) : Word;
-BEGIN
-  while (P < TLen) and (Txt^[P] <> CH_PARA) and (Txt^[P] <> CH_IMG) do Inc(P);
-  if (P < TLen) and (Txt^[P] = CH_PARA) then Inc(P);
-  ParaEnd := P;
-END;
-
-PROCEDURE SetStyle(Cls : Byte);
-VAR
-  A, B : Word;
-  V : Byte;
-BEGIN
-  V := Cls SHL 6;
-  if (Cls = 1) or (Cls = 2) then V := V OR A_BOLD;
-  if HasSel then SelRange(A, B) else begin A := Cur; B := Cur; end;
-  A := ParaStart(A);
-  if B > A then B := ParaEnd(B - 1) else B := ParaEnd(B);
-  SetAttrs(A, B, A_CLS OR A_BOLD, V);
-  CurAttr := (CurAttr AND NOT (A_CLS OR A_BOLD)) OR V;
-END;
-
-PROCEDURE ToggleBits(Bit : Byte);
-VAR A, B : Word;
-BEGIN
-  if HasSel then
-  begin
-    SelRange(A, B);
-    if Att^[A] AND Bit <> 0 then SetAttrs(A, B, Bit, 0)
-    else SetAttrs(A, B, Bit, Bit);
-  end
-  else
-    CurAttr := CurAttr XOR Bit;
-END;
-
-PROCEDURE NextColour;
-VAR
-  A, B : Word;
-  C : Byte;
-BEGIN
-  if HasSel then
-  begin
-    SelRange(A, B);
-    C := ((Att^[A] AND 15) + 1) MOD 15;
-    SetAttrs(A, B, $0F, C);
-    Msg := COL_NAME[C];
-  end
-  else
-  begin
-    CurAttr := (CurAttr AND $F0) OR (((CurAttr AND 15) + 1) MOD 15);
-    Msg := COL_NAME[CurAttr AND 15];
-  end;
-END;
-
-PROCEDURE CopySel;
-VAR A, B : Word;
-BEGIN
-  if not HasSel then Exit;
-  SelRange(A, B);
-  if B - A > MAX_CLIP then
-  begin
-    Msg := 'Selection too long to copy';
-    Exit;
-  end;
-  ClipN := B - A;
-  Move(Txt^[A], ClipT^, ClipN);
-  Move(Att^[A], ClipA^, ClipN);
-  Msg := IntStr(ClipN) + ' characters copied';
-END;
-
-PROCEDURE Paste;
-BEGIN
-  if ClipN = 0 then Exit;
-  DeleteSel;
-  if InsertAt(Cur, ClipT^, ClipA^, ClipN) then Cur := Cur + ClipN;
-END;
-
-{ ===============================================================
-  Images
-  =============================================================== }
-FUNCTION ImgInUse(S : Integer) : Boolean;
-VAR P : Word;
-    U : Boolean;
-BEGIN
-  U := False;
-  if TLen > 0 then
-  for P := 0 to TLen - 1 do
-    if (Txt^[P] = CH_IMG) and (Att^[P] = S) then U := True;
-  if ClipN > 0 then
-    for P := 0 to ClipN - 1 do
-      if (ClipT^[P] = CH_IMG) and (ClipA^[P] = S) then U := True;
-  ImgInUse := U;
-END;
-
-PROCEDURE FreeImg(S : Integer);
-BEGIN
-  if Img[S].Used then
-    if Img[S].EH <> 0 then EmsFree(Img[S].EH)
-    else FreeMem(Img[S].Enc, LongInt(Img[S].W) * Img[S].H);
-  Img[S].Used := False;
-  Img[S].EH := 0;
-  Img[S].Name := '';
-END;
-
-
-{ read a binary PGM, shrink it by a whole factor if needed, encode
-  every row once (grey ramp in entries 16..190) }
-FUNCTION LoadPGM(Name : STRING; S : Integer) : Boolean;
-VAR
-  F : FILE;
-  W, H, MaxV, Fct, OW, OH, X, Y, I, J : Word;
-  Sum : LongInt;
-  Buf : PSetData;
-  Tok : STRING;
-  Row : TCegRow;
-  Ch : Char;
-  Got, EH, RPP : Word;
-  Ok : Boolean;
-
-  FUNCTION NextTok : STRING;
-  VAR T : STRING;
-  BEGIN
-    T := '';
-    repeat
-      BlockRead(F, Ch, 1, Got);
-      if Ch = '#' then
-        while (Got = 1) and (Ch <> #10) do BlockRead(F, Ch, 1, Got);
-    until (Got = 0) or (Ch > ' ');
-    while (Got = 1) and (Ch > ' ') do
-    begin
-      T := T + Ch;
-      BlockRead(F, Ch, 1, Got);
-    end;
-    NextTok := T;
-  END;
-
-  FUNCTION Num(T : STRING) : Word;
-  VAR V : Word;
-      E : Integer;
-  BEGIN
-    Val(T, V, E);
-    if E <> 0 then V := 0;
-    Num := V;
-  END;
-
-BEGIN
-  LoadPGM := False;
-  Assign(F, Name);
-  {$I-}
-  Reset(F, 1);
-  {$I+}
-  if IOResult <> 0 then
-  begin
-    Msg := 'Cannot open ' + Name;
-    Exit;
-  end;
-  Tok := NextTok;
-  W := Num(NextTok);  H := Num(NextTok);  MaxV := Num(NextTok);
-  if (Tok <> 'P5') or (W = 0) or (H = 0) or (MaxV = 0) or (MaxV > 255) then
-  begin
-    Close(F);
-    Msg := Name + ' is not an 8-bit binary PGM';
-    Exit;
-  end;
-  { in EMS up to 512 x 400, in the heap up to 64,000 pixels }
-  FreeImg(S);
-  EH := 0;
-  Fct := 1;
-  while (W DIV Fct > TXT_W) or (H DIV Fct > IMG_MAXH) do Inc(Fct);
-  OW := W DIV Fct;  OH := H DIV Fct;
-  RPP := EMS_PAGE DIV OW;
-  if UseEms and EmsOk then
-    if not EmsAlloc((OH + RPP - 1) DIV RPP, EH) then EH := 0;
-  if EH = 0 then
-    while LongInt(W DIV Fct) * (H DIV Fct) > IMG_MAXPIX do Inc(Fct);
-  OW := W DIV Fct;  OH := H DIV Fct;
-  Ok := LongInt(W) * Fct <= 65520;
-  if Ok then
-    if EH = 0 then
-      Ok := HeapFree > LongInt(W) * Fct + LongInt(OW) * OH + 1024
-    else
-      Ok := HeapFree > LongInt(W) * Fct + 1024;
-  if not Ok then
-  begin
-    if EH <> 0 then EmsFree(EH);
-    Close(F);
-    Msg := Name + ': too large for memory';
-    Exit;
-  end;
-  GetMem(Buf, W * Fct);
-  Img[S].EH := EH;  Img[S].RPP := RPP;  Img[S].W := OW;
-  if EH = 0 then GetMem(Img[S].Enc, LongInt(OW) * OH);
-  for Y := 0 to OH - 1 do
-  begin
-    BlockRead(F, Buf^, W * Fct, Got);
-    for X := 0 to OW - 1 do
-    begin
-      Sum := 0;
-      for J := 0 to Fct - 1 do
-        for I := 0 to Fct - 1 do
-          Sum := Sum + Buf^[J * W + X * Fct + I];
-      PosRow^[X] := (Sum / (Fct * Fct)) * 255.0 / MaxV * CEG_RAMP_LAST / 255.0;
-    end;
-    CegEncodeRange(PosRow^, Row, 0, OW - 1);
-    Move(Row, ImgRow(S, Y)^, OW);
-  end;
-  FreeMem(Buf, W * Fct);
-  Close(F);
-  Img[S].Used := True;
-  Img[S].W := OW;  Img[S].H := OH;
-  Img[S].Name := Name;
-  LoadPGM := True;
-END;
-
-FUNCTION FreeSlot : Integer;
-VAR S, R : Integer;
-BEGIN
-  R := -1;
-  for S := MAX_IMG - 1 downto 0 do
-    if not Img[S].Used then R := S;
-  if R < 0 then
-    for S := MAX_IMG - 1 downto 0 do
-      if not ImgInUse(S) then
-      begin
-        FreeImg(S);
-        R := S;
-      end;
-  FreeSlot := R;
-END;
-
-PROCEDURE InsertImage(Name : STRING);
-VAR
-  S : Integer;
-  T : ARRAY[0..2] OF Char;
-  A : ARRAY[0..2] OF Byte;
-  N : Word;
-BEGIN
-  S := FreeSlot;
-  if S < 0 then
-  begin
-    Msg := 'All ' + IntStr(MAX_IMG) + ' image slots are in use';
-    Exit;
-  end;
-  if not LoadPGM(Name, S) then Exit;
-  DeleteSel;
-  N := 0;
-  if (Cur > 0) and (Txt^[Cur - 1] <> CH_PARA) then
-  begin
-    T[N] := CH_PARA;  A[N] := CurAttr;  Inc(N);
-  end;
-  T[N] := CH_IMG;  A[N] := S;  Inc(N);
-  T[N] := CH_PARA;  A[N] := CurAttr;  Inc(N);
-  if InsertAt(Cur, T, A, N) then Cur := Cur + N;
-  Msg := Name + ': ' + IntStr(Img[S].W) + ' x ' + IntStr(Img[S].H);
-END;
-
-{ ===============================================================
-  Files
-  =============================================================== }
-FUNCTION IsCGW(Name : STRING) : Boolean;
-BEGIN
-  IsCGW := Pos('.CGW', UpStr(Name)) > 0;
-END;
-
-{ for CEGMD: a slot's file name; load a file into an unused slot }
-{$F+}
-FUNCTION MdImageName(S : Integer) : STRING;
-BEGIN
-  MdImageName := Img[S].Name;
-END;
-
-FUNCTION MdLoadImage(Name : STRING) : Integer;
-VAR S, R : Integer;
-BEGIN
-  R := -1;
-  for S := MAX_IMG - 1 downto 0 do
-    if not Img[S].Used then R := S;
-  if R >= 0 then
-    if not LoadPGM(Name, R) then R := -1;
-  MdLoadImage := R;
-END;
-{$F-}
-
-PROCEDURE NewDoc;
-VAR S : Integer;
-BEGIN
-  for S := 0 to MAX_IMG - 1 do FreeImg(S);
-  TLen := 0;  Cur := 0;  SelA := -1;  TopLine := 0;
-  CurAttr := 0;  Modified := False;  ClipN := 0;
-END;
-
-FUNCTION SaveDoc(Name : STRING) : Boolean;
-VAR
-  F : FILE;
-  Magic : ARRAY[0..3] OF Char;
-  S : Integer;
-  N : STRING[79];
-  P : Word;
-  B : Byte;
-BEGIN
-  SaveDoc := False;
-  Assign(F, Name);
-  {$I-}
-  Rewrite(F, 1);
-  {$I+}
-  if IOResult <> 0 then
-  begin
-    Msg := 'Cannot write ' + Name;
-    Exit;
-  end;
-  if IsCGW(Name) then
-  begin
-    Magic := 'CGW1';
-    BlockWrite(F, Magic, 4);
-    BlockWrite(F, TLen, 2);
-    if TLen > 0 then
-    begin
-      BlockWrite(F, Txt^, TLen);
-      BlockWrite(F, Att^, TLen);
-    end;
-    for S := 0 to CGW_IMG - 1 do
-    begin
-      FillChar(N, SizeOf(N), 0);
-      if Img[S].Used and ImgInUse(S) then N := Img[S].Name;
-      BlockWrite(F, N, 80);
-    end;
-  end
-  else if IsMd(Name) then
-    MdWriteDoc(F, PMdText(Txt), PMdAttr(Att), TLen, MdImageName)
-  else
-    { plain text: paragraphs as CR LF, images left out }
-    if TLen > 0 then
-    for P := 0 to TLen - 1 do
-      if Txt^[P] = CH_PARA then
-      begin
-        B := 13;  BlockWrite(F, B, 1);
-        B := 10;  BlockWrite(F, B, 1);
-      end
-      else if Txt^[P] <> CH_IMG then
-        BlockWrite(F, Txt^[P], 1);
-  Close(F);
-  DocName := Name;
-  Modified := False;
-  Msg := 'Saved ' + Name;
-  SaveDoc := True;
-END;
-
-FUNCTION LoadDoc(Name : STRING) : Boolean;
-VAR
-  F : FILE;
-  Magic : ARRAY[0..3] OF Char;
-  S : Integer;
-  N : STRING[79];
-  L, Got, P : Word;
-  Ch : Char;
-  Bad : Boolean;
-BEGIN
-  LoadDoc := False;
-  Assign(F, Name);
-  {$I-}
-  Reset(F, 1);
-  {$I+}
-  if IOResult <> 0 then
-  begin
-    Msg := 'Cannot open ' + Name;
-    Exit;
-  end;
-  NewDoc;
-  if IsCGW(Name) then
-  begin
-    BlockRead(F, Magic, 4, Got);
-    BlockRead(F, L, 2, Got);
-    if (Magic[0] <> 'C') or (Magic[3] <> '1') or (L > MAX_TEXT) then
-    begin
-      Close(F);
-      Msg := Name + ': not a CEGWRITE document';
-      LayoutAll;
-      Exit;
-    end;
-    TLen := L;
-    if L > 0 then
-    begin
-      BlockRead(F, Txt^, L, Got);
-      BlockRead(F, Att^, L, Got);
-    end;
-    Bad := False;
-    for S := 0 to CGW_IMG - 1 do
-    begin
-      BlockRead(F, N, 80, Got);
-      if (Got = 80) and (N <> '') then
-        if not LoadPGM(N, S) then Bad := True;
-    end;
-    Close(F);
-    if Bad then Msg := 'Some images are missing' else Msg := 'Opened ' + Name;
-  end
-  else if IsMd(Name) then
-  begin
-    Msg := 'Opened ' + Name;
-    MdReadDoc(F, PMdText(Txt), PMdAttr(Att), TLen, MAX_TEXT, MdLoadImage);
-    Close(F);
-    if MdNoMem then Msg := 'Not enough memory to read ' + Name
-    else if MdFull then Msg := Name + ': too long, the end is cut off'
-    else if MdMissing > 0 then
-      Msg := IntStr(MdMissing) + ' image(s) missing or no free slot';
-  end
-  else
-  begin
-    { plain text: CR LF / LF -> paragraph, TAB -> 4 spaces }
-    TLen := 0;
-    repeat
-      BlockRead(F, Ch, 1, Got);
-      if Got = 1 then
-      begin
-        if Ch = #10 then Ch := CH_PARA
-        else if Ch = #13 then Ch := #0
-        else if Ch = #9 then Ch := ' '
-        else if (Ch < ' ') or (Ch > '~') then Ch := '?';
-        if (Ch <> #0) and (TLen < MAX_TEXT) then
-        begin
-          Txt^[TLen] := Ch;  Att^[TLen] := 0;  Inc(TLen);
-        end;
-      end;
-    until Got = 0;
-    Close(F);
-    Msg := 'Opened ' + Name + ' as plain text';
-  end;
-  DocName := Name;
-  LayoutAll;
-  if NLines >= MAX_LINES then Msg := 'Too many lines: the end is cut off';
-  Cur := 0;
-  UpdateTypeAttr;
-  FullRedraw := True;
-  LoadDoc := True;
-END;
 
 { ===============================================================
   The welcome document
@@ -2957,6 +210,7 @@ VAR
   T : STRING;
   C : Char;
   K : Word;
+  P, E : Integer;
 BEGIN
   K := K_NONE;
   while (K = K_NONE) and (ScrPos < ScrLen) do
@@ -2972,7 +226,24 @@ BEGIN
         Inc(ScrPos);
       end;
       Inc(ScrPos);
-      if T = 'L' then K := K_LEFT
+      if (Copy(T, 1, 3) = 'MD ') or (Copy(T, 1, 3) = 'MM ') then
+      begin
+        { a mouse event at x,y }
+        P := Pos(',', T);
+        Val(Copy(T, 4, P - 4), MseX, E);
+        Val(Copy(T, P + 1, 10), MseY, E);
+        if T[2] = 'D' then
+        begin
+          MseB := 1;  K := K_MDOWN;
+        end
+        else if MseB = 1 then K := K_MDRAG
+        else K := K_MMOVE;
+      end
+      else if T = 'MU' then
+      begin
+        MseB := 0;  K := K_MUP;
+      end
+      else if T = 'L' then K := K_LEFT
       else if T = 'R' then K := K_RIGHT
       else if T = 'U' then K := K_UP
       else if T = 'D' then K := K_DOWN
@@ -2987,15 +258,30 @@ BEGIN
       else if T = 'ENTER' then K := 13
       else if T = 'TAB' then K := 9
       else if T = 'ESC' then K := 27
-      else if T = '^A' then K := 1
-      else if T = '^C' then K := 3
-      else if T = '^V' then K := 22
-      else if T = '^X' then K := 24
+      else if (Length(T) = 2) and (T[1] = '^') and (T[2] >= 'A') and
+              (T[2] <= 'Z') then
+        K := Ord(T[2]) - 64                    { [^A] .. [^Z]: Ctrl }
       else if T = 'AB' then K := K_ALTB
       else if T = 'AI' then K := K_ALTI
       else if T = 'AC' then K := K_ALTC
       else if T = 'AG' then K := K_ALTG
       else if T = 'AM' then K := K_ALTM
+      else if T = 'AL' then K := K_ALTL
+      else if T = 'AQ' then K := K_ALTQ
+      else if T = 'AH' then K := K_ALTH
+      else if T = 'STAB' then K := K_STAB
+      else if T = 'AJ' then K := K_ALTJ
+      else if T = 'SF8' then K := K_SF8
+      else if T = 'AF3' then K := K_AF3
+      else if T = 'AF1' then K := K_AF1
+      else if (Length(T) >= 2) and (T[1] = '#') then
+      begin
+        Val(Copy(T, 2, 3), K, E);               { [#228]: a Latin-1 code }
+        if E <> 0 then K := K_NONE;
+      end
+      else if T = 'AT' then K := K_ALTT
+      else if T = 'AU' then K := K_ALTU
+      else if T = 'AK' then K := K_ALTK
       else if T = 'S+' then K := K_SHON
       else if T = 'S-' then K := K_SHOFF
       else if T = 'Q' then K := K_QUIT
@@ -3010,11 +296,26 @@ BEGIN
         else K := K_F1 + Ord(T[2]) - Ord('1');
       end;
     end
-    else if (C >= ' ') and (C <= '~') then
+    else if (GlyOf[C] <> 255) then
       K := Ord(C);
   end;
   if K = K_NONE then ScriptOn := False;
   ScriptKey := K;
+END;
+
+{ a capital, Latin-1 too }
+FUNCTION UpL1(C : Char) : Char;
+BEGIN
+  if ((C >= 'a') and (C <= 'z')) or ((C >= #$E0) and (C <= #$FE) and (C <> #$F7)) then
+    UpL1 := Chr(Ord(C) - 32)
+  else
+    UpL1 := C;
+END;
+
+{ a key that types a character: one with a glyph }
+FUNCTION IsTyped(K : Word) : Boolean;
+BEGIN
+  IsTyped := (K >= 32) and (K < 256) and (GlyOf[Chr(K)] <> 255);
 END;
 
 FUNCTION GetKey : Word;
@@ -3032,10 +333,24 @@ BEGIN
   {$ENDIF}
   K := K_NONE;
   if ScriptOn then K := ScriptKey;
+  {$IFDEF HARDWARE}
+  if (K = K_NONE) and MouseWanted and MouseOk then
+    while (K = K_NONE) and not KeyPressed do K := MousePoll;
+  {$ENDIF}
   if K = K_NONE then
   begin
     C := ReadKey;
-    if C = #0 then K := 256 + Ord(ReadKey) else K := Ord(C);
+    if C = #0 then K := 256 + Ord(ReadKey)
+    else if C >= #128 then
+    begin
+      { a letter of the DOS code page: its Latin-1 code, if it has a glyph }
+      {$IFDEF HARDWARE}
+      if DosToL1[C] <> #0 then K := Ord(DosToL1[C]) else K := K_NONE;
+      {$ELSE}
+      K := Ord(C);
+      {$ENDIF}
+    end
+    else K := Ord(C);
   end;
   GetKey := K;
 END;
@@ -3054,12 +369,15 @@ FUNCTION Prompt(Q, Def : STRING) : STRING;
 VAR
   S : STRING;
   K : Word;
-  Done : Boolean;
+  Done, Fresh : Boolean;
 BEGIN
-  S := Def;  Done := False;
+  S := Def;  Done := False;  Fresh := True;
   repeat
     DrawBar(STAT_Y, '~e^' + Q + '^~f ' + S + '_', 'Enter OK   Esc cancel');
     K := GetKey;
+    { typing replaces the suggestion; Backspace edits it }
+    if Fresh and IsTyped(K) then S := '';
+    Fresh := False;
     if K = 13 then Done := True
     else if (K = 27) or (K = K_QUIT) then
     begin
@@ -3069,7 +387,7 @@ BEGIN
     begin
       if Length(S) > 0 then Delete(S, Length(S), 1);
     end
-    else if (K >= 32) and (K <= 126) and (Length(S) < 60) then
+    else if IsTyped(K) and (Length(S) < 60) then
       S := S + Chr(K);
   until Done;
   Prompt := S;
@@ -3078,46 +396,86 @@ END;
 { ===============================================================
   Help page
   =============================================================== }
+PROCEDURE SaveShot; FORWARD;
+
 PROCEDURE ShowHelp;
 CONST
-  NH = 22;
+  NH = 44;                         { two pages of 22 lines }
   HL : ARRAY[0..NH - 1] OF STRING[80] = (
-    '^CEGWRITE keys',
+    '^CEGWRITE keys^  (1 of 2)',
     '',
     '^Arrows, Home, End, PgUp, PgDn^   move; Ctrl+Home/End: start/end',
     '^Shift^ + a move key   select (or ^Alt+M^, then move; again to stop)',
+    '^Mouse^: click, drag to select, double click a word, Shift+click',
     '^Ctrl+A^ select all    ^Ctrl+X / C / V^ cut, copy, paste',
-    '^Enter^ new paragraph  ^Tab^ four spaces  ^Backspace, Del^ delete',
+    '^Enter^ new paragraph  ^Tab^ a tab  ^Backspace, Del^ delete',
+    '^Ctrl+Z^ undo the last action (again: redo)',
+    '^Ctrl+F^ find   ^Ctrl+G^ find again   ^Ctrl+R^ replace   ^Ctrl+W^ count',
     '',
     '^F2^ save: .MD = Markdown with styles and images, .TXT = plain',
     '^F3^ open a Markdown (.MD), text or old .CGW document',
     '^F4^ insert a greyscale image (8-bit binary PGM)   ^F9^ repaint',
-    '^Shift+F7^ print preview: two A4 pages; there ^P^ prints, ^F^ to a file',
+    '^Shift+F7^ preview: ^P^ prints, ^F^ to a file (.PS PostScript, .ESC Epson)',
     '^F10^ spelling: the next unknown word, with suggestions  ^Alt+S^ on/off',
-    '',
-    '^F5^ normal   ^F6^ heading 1   ^F7^ heading 2   ^F8^ mono',
-    '      (for the whole paragraph, or every paragraph in the selection)',
-    '^Alt+B^ bold   ^Alt+I^ italic   ^Alt+C^ next colour   ^Alt+G^ image gamma',
-    '      (for the selection, or for what you type next)',
-    '',
+    '^Alt+F1^ thesaurus: other words for the one at the cursor',
+    'Long documents: with EMS 4.0 only part of the text is in memory;',
+    'the rest waits in EMS or a swap file: far larger than 30 KB.',
     '^Esc^ quit (asks to save changes)',
     '',
     'Glyphs: DejaVu Sans and Sans Mono, TrueType hinted (FreeType v35),',
-    'anti-aliased by the Edsun CEG/DAC.        Press any key.');
+    'anti-aliased by the Edsun CEG/DAC.     Any key: page 2',
+    '^Paragraphs and pages^  (2 of 2)',
+    '',
+    '^F5^ normal   ^F6^ heading 1   ^F7^ heading 2 (again: 3, 4, 5, 6)',
+    '^F8^ mono     (the paragraph, or every paragraph in the selection)',
+    '^Alt+B^ bold   ^Alt+I^ italic   ^Alt+C^ next colour   ^Alt+G^ image gamma',
+    '^Alt+U^ underline   ^Alt+K^ strikethrough',
+    '      (for the selection, or for what you type next)',
+    '^Alt+L^ list: bullets, numbers, none   ^Alt+Q^ quote on / off',
+    '^Alt+T^ table rows: ^Tab^ goes to the next column (a tab elsewhere)',
+    '^Tab / Shift+Tab^ at the start of an item: one level in / out',
+    '^Enter^ in an empty item ends the list   ^Alt+H^ a rule above',
+    '^Backspace^ at the start of an item removes its bullet',
+    '^Shift+F8^ format: ^J^ justify, ^Y^ hyphenate, ^G^ colours print grey,',
+    '      ^N^ page numbers, ^H^ header, ^M^ margins, ^T^ tabs, ^P^ paper',
+    '^Alt+J^ justified / ragged right   ^Alt+F3^ Reveal Codes (the codes below)',
+    '      (header and page numbers show in the preview and in print)',
+    '',
+    'Markdown keeps it all: lists, quotes, rules, headings 1 to 6, and',
+    'the page settings in a comment at the top of the file.',
+    '',
+    'Accents as typed: '#196#214#220#228#246#252#223' '#233#232#234#224#231#241' '#167#176#163#171#187,
+    '                                        Press any key.');
 VAR
-  I, Y, Dummy : Integer;
+  I, Y, Dummy, P : Integer;
+  K : Word;
 BEGIN
-  FillBg(DOC_Y0, DOC_Y1);
-  Y := DOC_Y0 + 16;
-  for I := 0 to NH - 1 do
+  P := 0;
+  while P < 2 do
   begin
-    Move(PageBg, BgCol, SCR_W);
-    FillChar(FgCol, SCR_W, C_BLACK);
-    Dummy := BandText(TXT_X0, 14, 20, C_BLACK, HL[I]);
-    EmitBand(Y, 20);
-    Y := Y + 20;
+    FillBg(DOC_Y0, DOC_Y1);
+    Y := DOC_Y0 + 16;
+    for I := 22 * P to 22 * P + 21 do
+    begin
+      Move(PageBg, BgCol, SCR_W);
+      FillChar(FgCol, SCR_W, C_BLACK);
+      Dummy := BandText(64, 14, 20, C_BLACK, HL[I]);
+      EmitBand(Y, 20);
+      Y := Y + 20;
+    end;
+    K := GetKey;
+    while K = K_SHOT do                { a script's screenshot }
+    begin
+      InPreview := True;  SaveShot;  InPreview := False;
+      K := GetKey;
+    end;
+    if K = K_QUIT then
+    begin
+      Quit := True;  P := 2;
+    end
+    else
+      Inc(P);
   end;
-  if GetKey = K_QUIT then Quit := True;
   FullRedraw := True;
 END;
 
@@ -3181,80 +539,123 @@ END;
   compare: every character, its style (headings are bold anyway;
   spaces and paragraph ends only by paragraph style) and the images
   by name.  A missing paragraph end at the very end may be added. }
+{ a checksum of the whole document as a Markdown round trip has to
+  keep it: the text; the style of spaces and paragraph marks; bold,
+  italic, colour and style of the rest (headings are bold anyway);
+  images by file name.  A paragraph mark at the very end is left out
+  (reading adds one).  N: characters counted }
+FUNCTION DocSum(VAR N : LongInt) : LongInt;
+VAR
+  H : LongInt;
+  K : Integer;
+  P, NP, ML, I : Word;
+  TB, PT : PTextBuf;
+  AB, PA : PAttBuf;
+  C : Char;
+  A, M, PendA : Byte;
+  Pend, InH : Boolean;
+  S : STRING[79];
+
+  PROCEDURE AddB(B : Byte);
+  BEGIN
+    H := (H SHL 5) - H + B;
+  END;
+
+BEGIN
+  H := 0;  N := 0;  Pend := False;  PendA := 0;  InH := False;
+  AddB(Ord(Justify));
+  if Hyphen then AddB(2);
+  if PrnGrey then AddB(4);
+  TB := NIL;  AB := NIL;  ML := 0;
+  if NHead + NTail > 0 then
+  begin
+    ML := MaxSegLen;
+    GetMem(TB, ML);  GetMem(AB, ML);
+  end;
+  for K := 0 to DocParts - 1 do
+  begin
+    DocPart(K, TB, AB, PT, PA, NP);
+    if NP > 0 then
+    for P := 0 to NP - 1 do
+    begin
+      C := PT^[P];  A := PA^[P];
+      if Pend then
+      begin
+        AddB(13);  AddB(PendA AND A_CLS);  Inc(N);
+        Pend := False;
+      end;
+      if C = CH_PARA then
+      begin
+        Pend := True;  PendA := A;  InH := False;
+      end
+      else if C = CH_FMT then
+      begin
+        AddB(2);  AddB(A);  Inc(N);
+        InH := (A AND F_KIND in [F_H4..F_H6]);
+      end
+      else if C = CH_IMG then
+      begin
+        AddB(1);
+        S := Img[A].Name;
+        for I := 1 to Length(S) do AddB(Ord(S[I]));
+        Inc(N);
+      end
+      else if (C = ' ') or (C = CH_TAB) then
+      begin
+        AddB(Ord(C));  AddB(A AND A_CLS);  Inc(N);
+      end
+      else
+      begin
+        M := $FF;
+        if (A SHR 6 = 1) or (A SHR 6 = 2) or InH then M := $FF XOR A_BOLD;
+        AddB(Ord(C));  AddB(A AND M AND $F0);  AddB(MdSty[A AND 15]);  Inc(N);
+      end;
+    end;
+  end;
+  if ML > 0 then
+  begin
+    FreeMem(TB, ML);  FreeMem(AB, ML);
+  end;
+  DocSum := H;
+END;
+
+{ [RT]: save as RT.MD, read it again, compare the whole document }
 PROCEDURE RoundTrip;
 VAR
-  T0 : PMdText;
-  A0 : PMdAttr;
-  L0, I : Word;
-  Names : ARRAY[0..15] OF STRING[79];
-  NN, NM : Integer;
+  S0, S1, N0, N1, CurAbs, TopAbs : LongInt;
   OldName : STRING;
   OldMod, Bad : Boolean;
-  OldCur : Word;
-  OldTop : Integer;
-  M : Byte;
 BEGIN
-  L0 := TLen;
-  GetMem(T0, L0 + 1);  GetMem(A0, L0 + 1);
-  if L0 > 0 then
-  begin
-    Move(Txt^, T0^, L0);  Move(Att^, A0^, L0);
-  end;
-  NN := 0;
-  for I := 1 to L0 do
-    if (T0^[I - 1] = CH_IMG) and (NN < 16) then
-    begin
-      Names[NN] := Img[A0^[I - 1]].Name;
-      Inc(NN);
-    end;
-  OldName := DocName;  OldMod := Modified;  OldCur := Cur;  OldTop := TopLine;
+  S0 := DocSum(N0);
+  CurAbs := HeadLen + Cur;
+  TopAbs := HeadLen + Lines^[TopLine].Start;
+  OldName := DocName;  OldMod := Modified;
   Bad := True;
+  S1 := 0;  N1 := 0;
   if SaveDoc('RT.MD') then
-    if LoadDoc('RT.MD') then Bad := False;
-  if not Bad then
-    if not ((TLen = L0) or
-            ((TLen = L0 + 1) and (Txt^[L0] = CH_PARA) and
-             ((L0 = 0) or (T0^[L0 - 1] <> CH_PARA)))) then Bad := True;
-  NM := 0;  I := 0;
-  while (not Bad) and (I < L0) do
-  begin
-    if Txt^[I] <> T0^[I] then Bad := True
-    else if T0^[I] = CH_IMG then
+    if LoadDoc('RT.MD') then
     begin
-      if (NM >= NN) or (Img[Att^[I]].Name <> Names[NM]) then Bad := True;
-      Inc(NM);
-    end
-    else if (T0^[I] = CH_PARA) or (T0^[I] = ' ') then
-    begin
-      if Att^[I] AND A_CLS <> A0^[I] AND A_CLS then Bad := True;
-    end
-    else
-    begin
-      M := $FF;
-      if (A0^[I] SHR 6 = 1) or (A0^[I] SHR 6 = 2) then
-        M := $FF XOR A_BOLD;
-      if Att^[I] AND M <> A0^[I] AND M then Bad := True;
+      S1 := DocSum(N1);
+      Bad := (S1 <> S0) or (N1 <> N0);
     end;
-    if not Bad then Inc(I);
-  end;
   Inc(RtN);
   if Bad then
   begin
     Inc(RtBad);
     if RtFirst = 0 then
     begin
-      RtFirst := RtN;  RtPos := I;
+      RtFirst := RtN;  RtPos := Word(N1);
     end;
-    Msg := 'Markdown round trip: different at ' + IntStr(I);
+    Msg := 'Markdown round trip: different (' + IntStr(N0) + ' / ' +
+           IntStr(N1) + ' characters)';
   end
   else
     Msg := 'Markdown round trip: equal';
-  FreeMem(T0, L0 + 1);  FreeMem(A0, L0 + 1);
   DocName := OldName;  Modified := OldMod;
-  if OldCur > TLen then OldCur := TLen;
-  Cur := OldCur;
-  if OldTop > NLines - 1 then OldTop := NLines - 1;
-  TopLine := OldTop;
+  WinSeek(CurAbs);
+  if (TopAbs >= HeadLen) and (TopAbs <= HeadLen + TLen) then
+    TopLine := LineOf(TopAbs - HeadLen);
+  EnsureVisible;
   SelA := -1;
   FullRedraw := True;
 END;
@@ -3297,12 +698,11 @@ CONST
   PV_Y0   = 12;                     { preview: first page row }
   PV_X0A  = 6;                      { left page }
   PV_X0B  = 324;                    { right page }
-  PV_H    = PAGE_H DIV 2;           { 438 }
   PV_W    = PAGE_W DIV 2;           { 310 }
-  { PCL: x = 0 is the left edge of the logical page, 71 dots (6 mm)
-    in from the paper's edge on A4 portrait; y = 0 the paper's top
-    (with the top margin set to 0); margin checked on a LaserJet 5MP }
-  PCL_X0  = 71;
+  { PCL: x = 0 is the left edge of the logical page, PCL_X0 dots in
+    from the paper's edge (71 on A4 portrait, 6 mm, checked on a
+    LaserJet 5MP; 75 on Letter); y = 0 the paper's top (with the top
+    margin set to 0) }
 
 TYPE
   TGreyRow = ARRAY[0..PAGE_W - 1] OF Byte;
@@ -3317,10 +717,41 @@ VAR
   LinOf  : ARRAY[0..255] OF Byte;   { gamma encoded grey -> linear }
   RampOf : ARRAY[0..255] OF Byte;   { linear grey -> ramp entry }
   PvTabs : Boolean;
+  PvN    : Integer;                { pages, while the preview is up }
 
+{ the pages of the whole document: the window's, then the heights of
+  the lines after it, broken into pages as Paginate does }
 FUNCTION NPages : Integer;
+VAR
+  Hs : ARRAY[0..SEG_LINES - 1] OF Word;
+  Pg, Y : Word;
+  I, J : Integer;
+  At : LongInt;
 BEGIN
-  NPages := Lines^[NLines - 1].Pg + 1;
+  Pg := WinPg0;  Y := WinY0;
+  for I := 0 to RealLines - 1 do
+  begin
+    if Lines^[I].Pg <> Pg then
+    begin
+      Pg := Lines^[I].Pg;  Y := 0;
+    end;
+    Y := Y + Lines^[I].H - Lines^[I].Gap;
+  end;
+  At := StUsed[1];
+  for I := NTail - 1 downto 0 do
+  begin
+    At := At - SegBytes(TailS^[I]);
+    if StRead(1, At + 2 * LongInt(TailS^[I].Len), Hs, 2 * TailS^[I].NL) then
+      for J := 0 to TailS^[I].NL - 1 do
+      begin
+        if (Y > 0) and (Y + Hs[J] > BODY_H) then
+        begin
+          Inc(Pg);  Y := 0;
+        end;
+        Y := Y + Hs[J];
+      end;
+  end;
+  NPages := Pg + 1;
 END;
 
 FUNCTION FirstOfPage(P : Integer) : Integer;
@@ -3333,6 +764,34 @@ BEGIN
     if Lines^[Mid].Pg < P then Lo := Mid + 1 else Hi := Mid;
   end;
   FirstOfPage := Lo;
+END;
+
+{ move the window so that pages P and P + 1 are in it }
+PROCEDURE WinPage(P : Integer);
+VAR
+  Done, Ok : Boolean;
+  Iter : Integer;
+BEGIN
+  Done := not WinOk;  Iter := 0;
+  while not Done do
+  begin
+    Inc(Iter);
+    if (NHead > 0) and ((P < WinPg0) or ((P = WinPg0) and (WinY0 > 0))) then
+    begin
+      if not RoomFor(HeadS^[NHead - 1]) then
+        if PushTail(FirstOfPage(P + 2)) then;
+      Done := not PullHead;
+    end
+    else if (NTail > 0) and (Lines^[RealLines - 1].Pg < P + 2) then
+    begin
+      if not RoomFor(TailS^[NTail - 1]) then
+        if PushHead(FirstOfPage(P)) then;
+      Done := not PullTail;
+    end
+    else
+      Done := True;
+    if Iter > 4000 then Done := True;
+  end;
 END;
 
 { an image row as grey, 0..255 gamma encoded: the encoded row decoded
@@ -3368,11 +827,35 @@ BEGIN
 END;
 
 { text line I as linear grey rows (black text, the screen glyphs) }
+PROCEDURE CovGrey(Rows : Integer; B : PGBand); FORWARD;
+
+VAR
+  UseShade : Boolean;              { CovGrey: FgCol holds each column's
+                                     colour, printed as a grey }
+
+{ colour C in print, in percent of black: black, or with Shift+F8 G a
+  grey by its luminance, at the 5MP's shading levels }
+FUNCTION ShadeOf(C : Byte) : Integer;
+VAR L : LongInt;
+BEGIN
+  if (C = 0) or not PrnGrey then ShadeOf := 100
+  else
+  begin
+    L := (299 * LongInt(MdPalR[C]) + 587 * LongInt(MdPalG[C]) +
+          114 * LongInt(MdPalB[C])) DIV 1000;
+    L := 90 - (L * 60) DIV 255;
+    if L >= 80 then ShadeOf := 90
+    else if L >= 56 then ShadeOf := 70
+    else if L >= 36 then ShadeOf := 45
+    else ShadeOf := 30;
+  end;
+END;
+
 PROCEDURE GreyLine(I : Integer; B : PGBand);
 VAR
   L : TLine;
   Rows, R, X, X0, C : Integer;
-  P : Word;
+  P, LV : Word;
   Pen : Word;
   D : PSetData;
   G : PGlyph;
@@ -3381,18 +864,45 @@ BEGIN
   L := Lines^[I];
   Rows := L.H - L.Gap;
   if Rows > BAND_MAX then Rows := BAND_MAX;
-  Pen := TXT_X0 * 64;
+  PutDeco(I, Rows, False);
+  FillChar(FgCol, SCR_W, 0);
+  Pen := (TXT_X0 + L.X) * 64;
+  LV := LastVis(L);
   if L.Len > 0 then
   for P := L.Start to L.Start + L.Len - 1 do
-    if (Txt^[P] >= ' ') and (Txt^[P] <= '~') then
+    if Txt^[P] = CH_TAB then
+      Pen := Word(LongInt(TXT_X0 + L.X) * 64 +
+                  TabNext(LongInt(Pen) - LongInt(TXT_X0 + L.X) * 64, L.Tw))
+    else if (GlyOf[Txt^[P]] <> 255) then
     begin
       A := Att^[P];
       D := SD(SetIdx[A SHR 4]);
-      G := @PGlyphs(D)^[Ord(Txt^[P]) - 32];
+      G := @PGlyphs(D)^[GlyOf[Txt^[P]]];
       X0 := (Pen + 32) SHR 6;
-      if Txt^[P] <> ' ' then PutGlyph(D, G, X0, L.Base, Rows);
+      if Txt^[P] <> ' ' then PutGlyph(D, G, X0, L.Base, Rows)
+      else Pen := Pen + L.Jx;
       Pen := Pen + G^.Adv;
+      if PrnGrey and ((Pen + 32) SHR 6 > X0) and ((Pen + 32) SHR 6 <= SCR_W) then
+        FillChar(FgCol[X0], (Pen + 32) SHR 6 - X0, StyCol(A));
+      if P < LV then DecoCov(A, X0, (Pen + 32) SHR 6, L.Base, Rows);
     end;
+  if (L.Img = -2) and (L.Len > 0) then
+  begin
+    A := Att^[L.Start + L.Len - 1];
+    D := SD(SetIdx[A SHR 4]);
+    PutGlyph(D, @PGlyphs(D)^[GlyOf['-']], (Pen + 32) SHR 6, L.Base, Rows);
+    if PrnGrey and ((Pen + 32) SHR 6 + 8 <= SCR_W) then
+      FillChar(FgCol[(Pen + 32) SHR 6], 8, StyCol(A));
+  end;
+  UseShade := PrnGrey;
+  CovGrey(Rows, B);
+  UseShade := False;
+END;
+
+{ the band's coverage (rows 0..Rows-1) as linear grey, 255 white }
+PROCEDURE CovGrey(Rows : Integer; B : PGBand);
+VAR R, X, C : Integer;
+BEGIN
   for R := 0 to Rows - 1 do
   begin
     FillChar(B^[R], PAGE_W, 255);
@@ -3402,6 +912,7 @@ BEGIN
       begin
         C := BCov^[R][X];
         if C > 32 then C := 32;
+        if UseShade then C := (C * ShadeOf(FgCol[X])) DIV 100;
         if (X >= PAGE_X0) and (X <= PAGE_X1) then
           B^[R][X - PAGE_X0] := 255 - (C * 255) DIV 32;
       end;
@@ -3409,6 +920,74 @@ BEGIN
       RowMin[R] := SCR_W;  RowMax[R] := -1;
     end;
   end;
+END;
+
+{ the header and page number: their rows on the page, their texts }
+FUNCTION HdrY : Integer;
+BEGIN
+  if PG_TOP > 34 then HdrY := PG_TOP - 32 else HdrY := 2;
+END;
+
+FUNCTION FtrY : Integer;
+BEGIN
+  if PG_BOT > 34 then FtrY := PAGE_H - PG_BOT + 14 else FtrY := PAGE_H - 22;
+END;
+
+{ the texts of page P's top (Top) or bottom band: left, centre, right }
+PROCEDURE PageTexts(P : Integer; Top : Boolean; VAR L, C, R : STRING);
+VAR N : STRING[6];
+BEGIN
+  L := '';  C := '';  R := '';
+  N := IntStr(P + 1);
+  if Top then
+  begin
+    L := HeaderS;
+    if NumPos = 3 then R := N;
+  end
+  else if NumPos = 1 then C := N
+  else if NumPos = 2 then R := N;
+END;
+
+FUNCTION SetWidth(SI : Integer; S : STRING) : LongInt;
+VAR
+  I : Integer;
+  W : LongInt;
+BEGIN
+  W := 0;
+  for I := 1 to Length(S) do W := W + Adv64(SI, S[I]);
+  SetWidth := W;
+END;
+
+{ page P's band of header or page number as grey rows (20 rows,
+  baseline at 13), in body text }
+PROCEDURE GreyPageBand(P : Integer; Top : Boolean; B : PGBand);
+VAR
+  L, C, R, S : STRING;
+  SI, K, I : Integer;
+  Pen : LongInt;
+  D : PSetData;
+  G : PGlyph;
+BEGIN
+  PageTexts(P, Top, L, C, R);
+  SI := SetIdx[0];
+  D := SD(SI);
+  for K := 0 to 2 do
+  begin
+    case K of
+      0: begin S := L;  Pen := LongInt(TXT_X0) * 64; end;
+      1: begin S := C;  Pen := LongInt(TXT_X0) * 64 + (LongInt(TXT_W) * 64 - SetWidth(SI, C)) DIV 2; end;
+    else
+      begin S := R;  Pen := LongInt(TXT_X0 + TXT_W) * 64 - SetWidth(SI, R); end;
+    end;
+    for I := 1 to Length(S) do
+      if (GlyOf[S[I]] <> 255) then
+      begin
+        G := @PGlyphs(D)^[GlyOf[S[I]]];
+        if S[I] <> ' ' then PutGlyph(D, G, Integer((Pen + 32) DIV 64), 13, 20);
+        Pen := Pen + G^.Adv;
+      end;
+  end;
+  CovGrey(20, B);
 END;
 
 PROCEDURE SrcInit(VAR S : TPgSrc; P : Integer);
@@ -3423,6 +1002,17 @@ VAR
   CH, IR, X, X0 : Integer;
 BEGIN
   FillChar(Out, PAGE_W, 255);
+  { the header and page number, in the margins }
+  if (S.Y >= HdrY) and (S.Y < HdrY + 20) and ((HeaderS <> '') or (NumPos = 3)) then
+  begin
+    if S.Y = HdrY then GreyPageBand(S.Pg, True, S.Band);
+    Move(S.Band^[S.Y - HdrY], Out, PAGE_W);
+  end;
+  if (S.Y >= FtrY) and (S.Y < FtrY + 20) and (NumPos in [1, 2]) then
+  begin
+    if S.Y = FtrY then GreyPageBand(S.Pg, False, S.Band);
+    Move(S.Band^[S.Y - FtrY], Out, PAGE_W);
+  end;
   if (S.Y >= PG_TOP) and (S.Line < NLines) then
     if Lines^[S.Line].Pg = S.Pg then
     begin
@@ -3475,11 +1065,12 @@ VAR
   SA, SB : TPgSrc;
   R0, R1 : ^TGreyRow;
   Row : TCegRow;
-  Y, X, K, N : Integer;
+  Y, X, K, N, PvH : Integer;
   Two : Boolean;
 BEGIN
   if not PvTabs then PvTables;
-  N := NPages;
+  N := PvN;
+  WinPage(P);
   Two := P + 1 < N;
   New(R0);  New(R1);
   New(SA.Band);
@@ -3491,7 +1082,8 @@ BEGIN
   end;
   FillChar(Row, SCR_W, DESK_C);
   for Y := DOC_Y0 to PV_Y0 - 1 do PutRow(Y, Row);
-  for Y := 0 to PV_H - 1 do
+  PvH := PAGE_H DIV 2;
+  for Y := 0 to PvH - 1 do
   begin
     SrcRow(SA, R0^);  SrcRow(SA, R1^);
     for X := 0 to PV_W - 1 do
@@ -3513,7 +1105,7 @@ BEGIN
     PutRow(PV_Y0 + Y, Row);
   end;
   FillChar(Row, SCR_W, DESK_C);
-  for Y := PV_Y0 + PV_H to DOC_Y1 do PutRow(Y, Row);
+  for Y := PV_Y0 + PvH to DOC_Y1 do PutRow(Y, Row);
   ShowBase;
   Dispose(SA.Band);
   if Two then Dispose(SB.Band);
@@ -3522,10 +1114,138 @@ END;
 
 { the whole document as a PCL 5 job: the soft fonts it uses, then
   each page; text black, images error diffused at 150 dpi }
+{ dots across the paper for screen column X (1/64 px) }
+FUNCTION DotX(Pen : LongInt) : LongInt;
+BEGIN
+  DotX := Pen DIV 16 - PAGE_X0 * 4 - PCL_X0;
+END;
+
+{ a black rectangle, in dots }
+PROCEDURE PrnRect(X, Y, W, H : LongInt);
+BEGIN
+  PrnRule(X, Y, W, H, 100);
+END;
+
+VAR
+  PrnShadeNow : Integer;           { the text shade sent: percent, -1 unknown }
+
+{ text from now on at Shade percent: HP shading as the current pattern }
+PROCEDURE PrnSetShade(Shade : Integer);
+BEGIN
+  if Shade = PrnShadeNow then Exit;
+  PrnShade(Shade);
+  PrnShadeNow := Shade;
+END;
+
+{ line LI's decoration, as PutDeco draws it on the screen; Y: its top
+  on the page (px); CurF: the printer's current font }
+PROCEDURE PrnDeco(LI : Integer; Y : LongInt; VAR CurF : Integer);
+VAR
+  L : TLine;
+  PS : Word;
+  F, A : Byte;
+  SI, R, X0 : Integer;
+  S : STRING[8];
+  Pen, CX, CY, RD, DY, HW : LongInt;
+BEGIN
+  L := Lines^[LI];
+  if (L.Img >= 0) or (L.Start >= TLen) then Exit;
+  PS := ParaHead(L.Start);
+  F := FmtAt(PS);
+  if F = 0 then Exit;
+  A := LineAttr(L);
+  SI := SetOfAttr(A);
+  X0 := TXT_X0 + L.X;
+  case F AND F_KIND of
+    F_BULLET:
+      if L.Start = PS then
+      begin
+        { a disc of thin bars, 2 dots each }
+        CX := DotX(LongInt(X0 - 12) * 64);
+        CY := (Y + L.Base) * 4 - (LongInt(Hdr[SI].Asc) * 12) DIV 10;
+        RD := (LongInt(Hdr[SI].Ppem) * 4) DIV 5;
+        DY := -RD;
+        while DY < RD do
+        begin
+          HW := Round(Sqrt(Sqr(RD + 0.0) - Sqr(DY + 1.0)));
+          if HW > 0 then PrnRect(CX - HW, CY + DY, 2 * HW, 2);
+          DY := DY + 2;
+        end;
+      end;
+    F_NUM:
+      if L.Start = PS then
+      begin
+        S := IntStr(ItemNum(PS)) + '.';
+        Pen := 0;
+        for R := 1 to Length(S) do Pen := Pen + AdvT[SI]^[GlyOf[S[R]]];
+        Pen := LongInt(X0 - 6) * 64 - Pen;
+        if SI <> CurF then
+        begin
+          PrnFont(SI + 1);
+          CurF := SI;
+        end;
+        PrnMoveTo(DotX(Pen), (Y + L.Base) * 4);
+        PrnText(S);
+      end;
+    F_QUOTE:
+      PrnRect(DotX(LongInt(X0 - 15) * 64), Y * 4, 6, (L.H - L.Gap) * 4);
+    F_RULE:
+      if L.Start = PS then
+      begin
+        if L.H - L.Gap = 20 then R := 10 else R := RULE_H DIV 2 - 1;
+        PrnRect(DotX(LongInt(TXT_X0) * 64), (Y + R) * 4, TXT_W * 4, 3);
+      end;
+    F_TABLE:
+      begin
+        Pen := L.Tw;
+        while Pen + L.Tw DIV 2 < LongInt(TXT_W - L.X) * 64 do
+        begin
+          PrnRect(DotX((LongInt(X0) - 6) * 64 + Pen), Y * 4, 2, (L.H - L.Gap) * 4);
+          Pen := Pen + L.Tw;
+        end;
+        if TableHead(L) then
+          PrnRect(DotX(LongInt(X0) * 64), (Y + L.H - L.Gap - 2) * 4,
+                  (TXT_X0 + TXT_W - X0) * 4, 3);
+      end;
+  end;
+END;
+
+{ page P's header or page number line (as GreyPageBand) }
+PROCEDURE PrnPageTexts(P : Integer; Top : Boolean; VAR CurF : Integer);
+VAR
+  L, C, R, S : STRING;
+  SI, K, Y : Integer;
+  Pen : LongInt;
+BEGIN
+  PageTexts(P, Top, L, C, R);
+  if (L = '') and (C = '') and (R = '') then Exit;
+  SI := SetIdx[0];
+  if Top then Y := HdrY else Y := FtrY;
+  for K := 0 to 2 do
+  begin
+    case K of
+      0: begin S := L;  Pen := LongInt(TXT_X0) * 64; end;
+      1: begin S := C;  Pen := LongInt(TXT_X0) * 64 + (LongInt(TXT_W) * 64 - SetWidth(SI, C)) DIV 2; end;
+    else
+      begin S := R;  Pen := LongInt(TXT_X0 + TXT_W) * 64 - SetWidth(SI, R); end;
+    end;
+    if S <> '' then
+    begin
+      if SI <> CurF then
+      begin
+        PrnFont(SI + 1);
+        CurF := SI;
+      end;
+      PrnMoveTo(DotX(Pen), LongInt(Y + 13) * 4);
+      PrnText(S);
+    end;
+  end;
+END;
+
 PROCEDURE PrintDoc(Name : STRING);
 VAR
   Used : ARRAY[0..MAX_SETS - 1] OF Boolean;
-  I, SI, F, CurF, Pg, LI : Integer;
+  I, SI, F, CurF, Pg, LI, NP : Integer;
   P : Word;
   Y, XD, YD : LongInt;
   Pen : Word;
@@ -3534,10 +1254,17 @@ VAR
   NeedPos : Boolean;
   G : TPrnGrey;
   C : Char;
+  LV, P0 : Word;
+  RA, RB : ARRAY[0..63] OF Word;   { a line's decoration runs, 1/64 px }
+  RD, RP : ARRAY[0..63] OF Byte;
+  RS : ARRAY[0..63] OF Byte;       { their shade, percent }
+  NR, K, DT, DH : Integer;
+  DC : Byte;
+  Band : Integer;
 
   PROCEDURE Out;
   BEGIN
-    if T <> '' then PrnStr(T);
+    if T <> '' then PrnText(T);
     T := '';
   END;
 
@@ -3550,8 +1277,16 @@ BEGIN
   for I := 0 to MAX_SETS - 1 do Used[I] := False;
   if TLen > 0 then
     for P := 0 to TLen - 1 do
-      if (Txt^[P] > ' ') and (Txt^[P] <= '~') then
+      if (Txt^[P] > ' ') and (GlyOf[Txt^[P]] <> 255) then
         Used[SetIdx[Att^[P] SHR 4]] := True;
+  for I := 0 to 15 do
+  begin
+    for LI := 0 to NHead - 1 do
+      if HeadS^[LI].Sets AND (1 SHL I) <> 0 then Used[SetIdx[I]] := True;
+    for LI := 0 to NTail - 1 do
+      if TailS^[LI].Sets AND (1 SHL I) <> 0 then Used[SetIdx[I]] := True;
+  end;
+  if (HeaderS <> '') or (NumPos <> 0) then Used[SetIdx[0]] := True;
   for I := 0 to NSets - 1 do
     if Used[I] then
       if PrnFontFind(Hdr[I].Face, Hdr[I].Ppem) < 0 then
@@ -3565,13 +1300,13 @@ BEGIN
     Msg := 'cannot open ' + Name;
     Exit;
   end;
-  PrnStr(#27'%-12345X@PJL ENTER LANGUAGE=PCL'#13#10);
-  PrnStr(#27'E');
-  PrnNum('&l', 26, 'A');            { A4 }
-  PrnNum('&l', 0, 'O');             { portrait }
-  PrnNum('&l', 0, 'E');             { no top margin: y = 0 at the top }
-  PrnNum('&l', 0, 'L');             { no perforation skip }
-  PrnNum('&u', 300, 'D');           { units: dots of 300 dpi }
+  PrnXOfs := PCL_X0;
+  PrnPS := UsePS or ((Length(Name) > 3) and
+           (UpStr(Copy(Name, Length(Name) - 2, 3)) = '.PS'));
+  PrnDot := (UseDot or ((Length(Name) > 4) and
+            (UpStr(Copy(Name, Length(Name) - 3, 4)) = '.ESC'))) and not PrnPS;
+  PrnJobBegin(Paper = 1);
+  PrnShadeNow := 100;               { after a reset: solid black }
   for I := 0 to NSets - 1 do
     if Used[I] then
     begin
@@ -3579,17 +1314,26 @@ BEGIN
       PrnFontSend(PrnFontFind(Hdr[I].Face, Hdr[I].Ppem), I + 1,
                   TPrnAdv(AdvT[I]^));
     end;
-  for Pg := 0 to NPages - 1 do
+  NP := NPages;
+  for Pg := 0 to NP - 1 do
   begin
     DrawBar(STAT_Y, '~e^Printing^~f page ' + IntStr(Pg + 1) + ' of ' +
-            IntStr(NPages) + ' to ' + Name, '');
+            IntStr(NP) + ' to ' + Name, '');
+    PrnPageBegin;
+    WinPage(Pg);
+    Band := 0;
+    repeat
+    { Epson: the page once for each band of the printer's passes }
+    PrnBandBegin(Band, LongInt(PAGE_H) * 4);
+    Inc(Band);
     LI := FirstOfPage(Pg);
     Y := PG_TOP;
     CurF := -1;  T := '';
     while (LI < NLines) and (Lines^[LI].Pg = Pg) do
     begin
       L := Lines^[LI];
-      if L.Img >= 0 then
+      if not PrnSees(LongInt(Y) * 4 - 40, LongInt(Y + L.H - L.Gap) * 4 + 40) then
+      else if L.Img >= 0 then
       begin
         if (L.Img < MAX_IMG) and Img[L.Img].Used then
         begin
@@ -3608,50 +1352,94 @@ BEGIN
       else if L.Len > 0 then
       begin
         YD := (Y + L.Base) * 4;
-        Pen := TXT_X0 * 64;
+        Out;
+        PrnSetShade(100);
+        PrnDeco(LI, Y, CurF);
+        Pen := (TXT_X0 + L.X) * 64;
         NeedPos := True;
+        LV := LastVis(L);  NR := 0;
         for P := L.Start to L.Start + L.Len - 1 do
         begin
           C := Txt^[P];
-          if (C >= ' ') and (C <= '~') then
+          if C = CH_TAB then
           begin
+            Pen := Word(LongInt(TXT_X0 + L.X) * 64 +
+                        TabNext(LongInt(Pen) - LongInt(TXT_X0 + L.X) * 64, L.Tw));
+            NeedPos := True;
+          end
+          else if (GlyOf[C] <> 255) then
+          begin
+            P0 := Pen;
             SI := SetIdx[Att^[P] SHR 4];
             if C = ' ' then
-              NeedPos := True
+            begin
+              NeedPos := True;
+              Pen := Pen + L.Jx;
+            end
             else
             begin
+              if ShadeOf(StyCol(Att^[P])) <> PrnShadeNow then
+              begin
+                Out;
+                PrnSetShade(ShadeOf(StyCol(Att^[P])));
+              end;
               if SI <> CurF then
               begin
                 Out;
-                PrnNum('(', SI + 1, 'X');
+                PrnFont(SI + 1);
                 CurF := SI;  NeedPos := True;
               end;
               if NeedPos then
               begin
                 Out;
                 XD := LongInt(Pen DIV 16) - PAGE_X0 * 4 - PCL_X0;
-                PrnNum('*p', XD, 'x');
-                PrnStr(IntStr(YD) + 'Y');
+                PrnMoveTo(XD, YD);
                 NeedPos := False;
               end;
               T := T + C;
               if Length(T) > 200 then Out;
             end;
-            Pen := Pen + AdvT[SI]^[Ord(C) - 32];
+            Pen := Pen + AdvT[SI]^[GlyOf[C]];
+            { underline and strikethrough: runs of one kind }
+            DC := StyDec(Att^[P]);
+            if (P < LV) and (DC <> 0) then
+              if (NR > 0) and (RB[NR - 1] = P0) and (RD[NR - 1] = DC) and
+                 (RP[NR - 1] = Hdr[SI].Ppem) and
+                 (RS[NR - 1] = ShadeOf(StyCol(Att^[P]))) then RB[NR - 1] := Pen
+              else if NR < 64 then
+              begin
+                RA[NR] := P0;  RB[NR] := Pen;  RD[NR] := DC;
+                RP[NR] := Hdr[SI].Ppem;  RS[NR] := ShadeOf(StyCol(Att^[P]));
+                Inc(NR);
+              end;
           end;
         end;
+        if L.Img = -2 then T := T + '-';   { hyphenated: the last letter's font }
         Out;
+        for I := 0 to NR - 1 do
+          for K := 0 to 1 do
+            if RD[I] AND (ST_U SHL K) <> 0 then
+            begin
+              DecoPos(RP[I], K, DT, DH);
+              PrnRule(LongInt(RA[I] DIV 16) - PAGE_X0 * 4 - PCL_X0,
+                       YD + DT DIV 2, (RB[I] - RA[I]) DIV 16, (DH + 1) DIV 2,
+                       RS[I]);
+            end;
       end;
       Y := Y + L.H - L.Gap;
       Inc(LI);
     end;
-    PrnStr(#12);
+    Out;
+    PrnSetShade(100);
+    PrnPageTexts(Pg, True, CurF);
+    PrnPageTexts(Pg, False, CurF);
+    until not PrnBandEnd;
+    PrnPageEnd;
   end;
-  PrnStr(#27'E');
-  PrnStr(#27'%-12345X');
+  PrnJobEnd;
   PrnClose;
   if PrnOk then
-    Msg := 'Printed ' + IntStr(NPages) + ' pages to ' + Name + ', ' +
+    Msg := 'Printed ' + IntStr(NP) + ' pages to ' + Name + ', ' +
            IntStr((PrnBytes + 1023) DIV 1024) + ' KB'
   else
     Msg := 'Printing to ' + Name + ' failed';
@@ -3660,12 +1448,17 @@ END;
 { Shift+F7: WordPerfect's View Document, with printing }
 PROCEDURE Preview;
 VAR
-  P, N : Integer;
+  P, N, OldTop : Integer;
+  CurAbs, TopAbs : LongInt;
   K : Word;
   Done : Boolean;
   Nm : STRING;
 BEGIN
+  CurAbs := HeadLen + Cur;
+  TopAbs := HeadLen + Lines^[TopLine].Start;
+  OldTop := TopLine;
   N := NPages;
+  PvN := N;
   P := Lines^[CurLineIdx].Pg;
   if Odd(P) then Dec(P);
   Done := False;
@@ -3701,6 +1494,19 @@ BEGIN
     end;
   until Done;
   InPreview := False;
+  { back to where the cursor was }
+  if NHead + NTail > 0 then
+  begin
+    WinSeek(CurAbs);
+    if (TopAbs >= HeadLen) and (TopAbs <= HeadLen + TLen) then
+      TopLine := LineOf(TopAbs - HeadLen);
+    EnsureVisible;
+  end
+  else
+  begin
+    Cur := Word(CurAbs);  TopLine := OldTop;
+    EnsureVisible;
+  end;
   ForgetScreen;
   StatOk := False;
   FullRedraw := True;
@@ -3747,7 +1553,8 @@ VAR
   K : Word;
   S, W : STRING;
   NA : ARRAY[0..SP_MAXW - 1] OF Byte;
-  Done, Any : Boolean;
+  Done, Any, Found : Boolean;
+  AbsA : LongInt;
 BEGIN
   if not SpOk then
   begin
@@ -3761,7 +1568,15 @@ BEGIN
   while (P > 0) and IsWC(Txt^[P - 1]) do Dec(P);
   Done := False;  Any := False;
   repeat
-    if not NextBad(P, A, B) then
+    Found := NextBad(P, A, B);
+    if not Found and (NTail > 0) then
+    begin
+      { on in the text after the window }
+      DirtySel;
+      WinSeek(HeadLen + TLen);
+      P := Cur;
+    end
+    else if not Found then
     begin
       if Any then Msg := 'Spelling: no more unknown words'
       else Msg := 'Spelling: no unknown words after the cursor';
@@ -3772,6 +1587,10 @@ BEGIN
       Any := True;
       DirtySel;
       SelA := A;  Cur := B;  MarkMode := False;
+      { the window may move: keep the word by its place in the document }
+      AbsA := HeadLen + A;
+      WinBalance;
+      A := Word(AbsA - HeadLen);  B := Word(A + (Cur - SelA));
       EnsureVisible;
       DirtySel;
       Redraw;
@@ -3829,6 +1648,582 @@ BEGIN
   SelA := -1;
 END;
 
+{ ===============================================================
+  Thesaurus: Alt+F1 on a word (WordPerfect's key)
+  =============================================================== }
+CONST
+  TH_MAX  = 4096;                  { the largest value }
+  TH_COLS = 3;
+  TH_ROWS = 17;
+  TH_COLW = 176;
+  POS_NAME : ARRAY[0..3] OF STRING[9] = ('adjective', 'noun', 'adverb', 'verb');
+TYPE
+  TThVal  = ARRAY[0..TH_MAX - 1] OF Byte;
+  TThSyns = ARRAY[0..TH_COLS * TH_ROWS - 1] OF Word;
+
+{ one meaning of a thesaurus value: its part of speech, label and
+  synonyms (offsets into V); False if the value is damaged }
+FUNCTION ThSense(VAR V : TThVal; N : Word; Sense : Integer; VAR PosK : Byte;
+                 VAR Lab : STRING; VAR SynO : TThSyns; VAR NS : Integer) : Boolean;
+VAR
+  P : Word;
+  I, J : Integer;
+BEGIN
+  ThSense := False;
+  NS := 0;
+  if (N < 1) or (Sense >= V[0]) then Exit;
+  P := 1;
+  for I := 0 to Sense do
+  begin
+    if P + 2 > N then Exit;
+    PosK := V[P];
+    Lab[0] := Chr(V[P + 1]);
+    if P + 2 + V[P + 1] + 1 > N then Exit;
+    Move(V[P + 2], Lab[1], V[P + 1]);
+    Lab := SpFromGeos(Lab);
+    P := P + 2 + V[P + 1];
+    NS := V[P];  Inc(P);
+    for J := 0 to NS - 1 do
+    begin
+      if P >= N then Exit;
+      if J < TH_COLS * TH_ROWS then SynO[J] := P;
+      P := P + 1 + V[P];
+    end;
+  end;
+  if P > N then Exit;
+  if NS > TH_COLS * TH_ROWS then NS := TH_COLS * TH_ROWS;
+  ThSense := True;
+END;
+
+FUNCTION ThSyn(VAR V : TThVal; O : Word) : STRING;
+VAR S : STRING;
+BEGIN
+  S[0] := Chr(V[O]);
+  Move(V[O + 1], S[1], V[O]);
+  ThSyn := SpFromGeos(S);
+END;
+
+PROCEDURE Thesaurus;
+VAR
+  A, B, N, Got : Word;
+  W, S, Lab : STRING;
+  V : ^TThVal;
+  SynO : TThSyns;
+  NS, Sense, NSense, Sel, I, Y, X, Dummy : Integer;
+  PosK : Byte;
+  K : Word;
+  Done, Cap : Boolean;
+  NA : ARRAY[0..63] OF Byte;
+BEGIN
+  if not ThOpen(ThFile) then
+  begin
+    Msg := 'No thesaurus (' + ThFile + ')';  Exit;
+  end;
+  { the word at or just before the cursor }
+  A := Cur;
+  while (A > 0) and IsLetter(Txt^[A - 1]) do Dec(A);
+  B := Cur;
+  while (B < TLen) and IsLetter(Txt^[B]) do Inc(B);
+  if (B = A) or (B - A > 40) then
+  begin
+    Msg := 'Thesaurus: put the cursor on a word';  Exit;
+  end;
+  W[0] := Chr(B - A);
+  Move(Txt^[A], W[1], B - A);
+  New(V);
+  if not ThLookup(W, V^, TH_MAX, N) and
+     not ((Length(W) > 3) and (W[Length(W)] = 's') and
+          ThLookup(Copy(W, 1, Length(W) - 1), V^, TH_MAX, N)) then
+  begin
+    Dispose(V);
+    Msg := 'Thesaurus: no entry for ' + W;  Exit;
+  end;
+  Cap := UpL1(W[1]) = W[1];
+  NSense := V^[0];
+  Sense := 0;  Sel := 0;  Done := False;
+  repeat
+    if not ThSense(V^, N, Sense, PosK, Lab, SynO, NS) then
+    begin
+      NS := 0;  Lab := '(damaged entry)';
+    end;
+    if Sel >= NS then Sel := NS - 1;
+    if Sel < 0 then Sel := 0;
+    { the page: the word, the meaning, the synonyms in columns }
+    FillBg(DOC_Y0, DOC_Y1);
+    Y := DOC_Y0 + 16;
+    Move(PageBg, BgCol, SCR_W);
+    FillChar(FgCol, SCR_W, C_BLACK);
+    S := '^Thesaurus:^ ' + W + '      meaning ' + IntStr(Sense + 1) + ' of ' +
+         IntStr(NSense);
+    Dummy := BandText(64, 14, 20, C_BLACK, S);
+    EmitBand(Y, 20);  Y := Y + 24;
+    Move(PageBg, BgCol, SCR_W);
+    FillChar(FgCol, SCR_W, C_BLUE);
+    if PosK <= 3 then S := '(' + POS_NAME[PosK] + ') ' else S := '';
+    S := S + Lab;
+    if UiWidth(S) > 520 then
+    begin
+      while (Length(S) > 1) and (UiWidth(S + '...') > 520) do Dec(S[0]);
+      S := S + '...';
+    end;
+    Dummy := BandText(64, 14, 20, C_BLUE, S);
+    EmitBand(Y, 20);  Y := Y + 28;
+    for I := 0 to TH_ROWS - 1 do
+    begin
+      Move(PageBg, BgCol, SCR_W);
+      FillChar(FgCol, SCR_W, C_BLACK);
+      for X := 0 to TH_COLS - 1 do
+        if X * TH_ROWS + I < NS then
+        begin
+          S := ThSyn(V^, SynO[X * TH_ROWS + I]);
+          if X * TH_ROWS + I = Sel then
+            FillChar(BgCol[60 + X * TH_COLW], UiWidth(S) + 8, SEL_C);
+          Dummy := BandText(64 + X * TH_COLW, 14, 20, C_BLACK, S);
+        end;
+      EmitBand(Y, 20);
+      Y := Y + 20;
+    end;
+    DrawBar(STAT_Y, '~e^Thesaurus^~f  ' + KeyTag('Arrows') + ' choose  ' +
+            KeyTag('Enter') + ' replace  ' + KeyTag('PgUp PgDn') + ' meaning',
+            KeyTag('Esc'));
+    K := GetKey;
+    case K of
+      K_SHOT: begin
+                InPreview := True;  SaveShot;  InPreview := False;
+              end;
+      K_DOWN:  if Sel + 1 < NS then Inc(Sel);
+      K_UP:    if Sel > 0 then Dec(Sel);
+      K_RIGHT: if Sel + TH_ROWS < NS then Sel := Sel + TH_ROWS;
+      K_LEFT:  if Sel >= TH_ROWS then Sel := Sel - TH_ROWS;
+      K_PGDN:  if Sense + 1 < NSense then
+               begin
+                 Inc(Sense);  Sel := 0;
+               end;
+      K_PGUP:  if Sense > 0 then
+               begin
+                 Dec(Sense);  Sel := 0;
+               end;
+      13: begin
+            if NS > 0 then
+            begin
+              S := ThSyn(V^, SynO[Sel]);
+              if Cap then S[1] := UpL1(S[1]);
+              if Length(S) > 64 then S[0] := #64;
+              FillChar(NA, SizeOf(NA), Att^[A]);
+              SelA := -1;
+              DeleteAt(A, B - A);
+              if InsertAt(A, S[1], NA, Length(S)) then Cur := A + Length(S)
+              else Cur := A;
+              Modified := True;
+              Msg := W + ' replaced by ' + S;
+            end;
+            Done := True;
+          end;
+      27, K_AF1: Done := True;
+      K_QUIT: begin
+                Quit := True;  Done := True;
+              end;
+    end;
+  until Done;
+  Dispose(V);
+  ForgetScreen;
+  StatOk := False;
+  FullRedraw := True;
+END;
+
+{ ===============================================================
+  Find and replace, word count
+  =============================================================== }
+{ the search text matches at P (case ignored) }
+FUNCTION MatchAt(P : Word; S : STRING) : Boolean;
+VAR
+  I : Integer;
+  M : Boolean;
+BEGIN
+  M := LongInt(P) + Length(S) <= TLen;
+  I := 1;
+  while M and (I <= Length(S)) do
+  begin
+    if UpL1(Txt^[P + I - 1]) <> UpL1(S[I]) then M := False;
+    Inc(I);
+  end;
+  MatchAt := M;
+END;
+
+{ the next match of FindS at or after P, in the whole document: the
+  window moves on through the text after it.  Found: selected.  Not
+  found: the cursor goes back to where it was }
+FUNCTION FindFrom(P : Word) : Boolean;
+VAR
+  Org, AbsA, Reach : LongInt;
+  Found, Done : Boolean;
+  L : Integer;
+  C1 : Char;
+BEGIN
+  Org := HeadLen + Cur;
+  L := Length(FindS);
+  Found := False;  Done := (L = 0);
+  if L > 0 then C1 := UpCase(FindS[1]);
+  while not Done do
+  begin
+    while (P < TLen) and ((UpCase(Txt^[P]) <> C1) or
+                          not MatchAt(P, FindS)) do Inc(P);
+    if P < TLen then
+    begin
+      Found := True;  Done := True;
+    end
+    else if NTail > 0 then
+    begin
+      { a match never crosses the window's end: a paragraph starts
+        there, and the search text has no paragraph mark }
+      Reach := HeadLen + TLen;
+      WinSeek(Reach);
+      if HeadLen + TLen <= Reach then Done := True
+      else P := Word(Reach - HeadLen);
+    end
+    else
+      Done := True;
+  end;
+  if Found then
+  begin
+    SelA := P;  Cur := P + L;  MarkMode := False;
+    AbsA := HeadLen + P;
+    WinBalance;
+    SelA := AbsA - HeadLen;  Cur := Word(SelA) + L;
+    EnsureVisible;
+  end
+  else if (Org < HeadLen) or (Org > HeadLen + TLen) then
+    WinSeek(Org)
+  else
+    Cur := Word(Org - HeadLen);
+  FindFrom := Found;
+END;
+
+{ Ctrl+F (ask), Ctrl+G (again): from the cursor on }
+PROCEDURE Find(Ask : Boolean);
+VAR S : STRING;
+BEGIN
+  if Ask or (FindS = '') then
+  begin
+    S := Prompt('Find:', FindS);
+    if S = '' then Exit;
+    FindS := S;
+  end;
+  DirtySel;
+  if not FindFrom(Cur) then
+    Msg := 'Not found: ' + FindS
+  else
+    Msg := 'Found  (Ctrl+G: again)';
+END;
+
+{ Ctrl+R: each match is selected and asked for: Y replace, N skip,
+  A replace this and all after it, Esc stop }
+PROCEDURE Replace;
+VAR
+  S : STRING;
+  A, P : Word;
+  K : Word;
+  N, I : Integer;
+  All, Done : Boolean;
+  NA : ARRAY[0..255] OF Byte;
+BEGIN
+  S := Prompt('Replace:', FindS);
+  if S = '' then Exit;
+  FindS := S;
+  ReplS := Prompt('With:', ReplS);           { empty: delete them }
+  N := 0;  All := False;  Done := False;
+  P := Cur;
+  repeat
+    DirtySel;
+    if not FindFrom(P) then Done := True
+    else
+    begin
+      A := Word(SelA);
+      K := Ord('Y');
+      if not All then
+      begin
+        DirtySel;
+        Redraw;
+        DrawBar(STAT_Y, '~e^Replace?^~f  ' + KeyTag('Y') + ' yes  ' +
+                KeyTag('N') + ' no  ' + KeyTag('A') + ' all',
+                KeyTag('Esc') + ' stop');
+        K := GetKey;
+        while K = K_SHOT do
+        begin
+          InPreview := True;  SaveShot;  InPreview := False;
+          K := GetKey;
+        end;
+      end;
+      if K < 256 then K := Ord(UpCase(Chr(K)));
+      if K = Ord('A') then
+      begin
+        All := True;  K := Ord('Y');
+      end;
+      DirtySel;
+      if K = Ord('Y') then
+      begin
+        for I := 1 to Length(ReplS) do NA[I - 1] := Att^[A];
+        SelA := -1;
+        DeleteAt(A, Length(FindS));
+        if InsertAt(A, ReplS[1], NA, Length(ReplS)) then
+          P := A + Length(ReplS)
+        else
+          P := A;
+        Cur := P;
+        Inc(N);
+      end
+      else if K = Ord('N') then
+      begin
+        SelA := -1;  P := Cur;
+      end
+      else
+      begin
+        if K = K_QUIT then Quit := True;
+        Done := True;
+      end;
+    end;
+  until Done;
+  DirtySel;
+  SelA := -1;
+  Msg := IntStr(N) + ' replaced';
+  MarkDirtyToEnd(0);
+END;
+
+{ Ctrl+W: words, characters and pages of the whole document }
+PROCEDURE WordCount;
+VAR
+  K : Integer;
+  P, NP, ML : Word;
+  TB, PT : PTextBuf;
+  AB, PA : PAttBuf;
+  W, C : LongInt;
+  InW : Boolean;
+BEGIN
+  W := 0;  C := 0;  InW := False;
+  TB := NIL;  AB := NIL;  ML := 0;
+  if NHead + NTail > 0 then
+  begin
+    ML := MaxSegLen;
+    GetMem(TB, ML);  GetMem(AB, ML);
+  end;
+  for K := 0 to DocParts - 1 do
+  begin
+    DocPart(K, TB, AB, PT, PA, NP);
+    if NP > 0 then
+      for P := 0 to NP - 1 do
+      begin
+        if PT^[P] >= ' ' then Inc(C);
+        if IsWC(PT^[P]) then
+        begin
+          if not InW then Inc(W);
+          InW := True;
+        end
+        else if PT^[P] <> '''' then
+          InW := False;
+      end;
+  end;
+  if ML > 0 then
+  begin
+    FreeMem(TB, ML);  FreeMem(AB, ML);
+  end;
+  Msg := IntStr(W) + ' words   ' + IntStr(C) + ' characters   ' +
+         IntStr(NPages) + ' pages';
+END;
+
+PROCEDURE HandleJustify;
+BEGIN
+  Justify := not Justify;
+  Modified := True;
+  LayoutAll;
+  FullRedraw := True;
+  if Justify then Msg := 'Justified  (Alt+J: ragged right)'
+  else Msg := 'Ragged right  (Alt+J: justified)';
+END;
+
+{ Shift+F8 Y: words broken at the end of a line, from the .HYP file
+  next to the dictionary; the whole document is laid out again }
+PROCEDURE HandleHyphen;
+BEGIN
+  if not Hyphen and not HyOk then
+    if not HyOpen(HyFile, HyEms) then
+    begin
+      Msg := 'No hyphenation file (' + HyFile + ')';
+      Exit;
+    end;
+  Hyphen := not Hyphen;
+  Modified := True;
+  Reflow;
+  FullRedraw := True;
+  if Hyphen then Msg := 'Hyphenated from ' + HyFile
+  else Msg := 'Not hyphenated';
+END;
+
+{ the table row starting at PS holds nothing but tabs }
+FUNCTION EmptyRow(PS : Word) : Boolean;
+VAR
+  Q : Word;
+  E : Boolean;
+BEGIN
+  Q := PS + 1;  E := True;
+  while (Q < TLen) and (Txt^[Q] <> CH_PARA) and E do
+  begin
+    if Txt^[Q] <> CH_TAB then E := False;
+    Inc(Q);
+  end;
+  EmptyRow := E;
+END;
+
+{ Alt+T: the paragraph (or those selected) table rows, or no more }
+PROCEDURE TableKey;
+VAR
+  A, B, PS : Word;
+  F : Byte;
+  Done : Boolean;
+BEGIN
+  if not ParaRange(A, B) then Exit;
+  if FmtAt(A) AND F_KIND = F_TABLE then F := 0 else F := F_TABLE;
+  PS := ParaHead(B);  Done := False;
+  repeat
+    if ((PS >= TLen) or (Txt^[PS] <> CH_IMG)) and
+       (FmtAt(PS) AND F_KIND <> F_RULE) then SetParaFmt(PS, F);
+    if PS <= A then Done := True
+    else PS := ParaHead(PS - 1);
+  until Done;
+  if F <> 0 then Msg := 'Table: Tab goes to the next column  (Alt+T: off)'
+  else Msg := 'No table';
+END;
+
+{ 1/10 mm as text }
+FUNCTION MmStr(V : Integer) : STRING;
+BEGIN
+  if V MOD 10 = 0 then MmStr := IntStr(V DIV 10)
+  else MmStr := IntStr(V DIV 10) + '.' + IntStr(V MOD 10);
+END;
+
+{ four margins in mm from S ("18.3 18.3 20 20"); False if not four
+  numbers from 5 to 60 mm }
+TYPE
+  TMargins = ARRAY[0..3] OF Integer;
+
+FUNCTION ParseMargins(S : STRING; VAR M : TMargins) : Boolean;
+VAR
+  I, K, V, D : Integer;
+  Ok, Any : Boolean;
+BEGIN
+  S := S + ' ';
+  K := 0;  V := 0;  D := -1;  Any := False;  Ok := True;
+  for I := 1 to Length(S) do
+    if S[I] in ['0'..'9'] then
+    begin
+      if D < 1 then V := V * 10 + Ord(S[I]) - 48;
+      if D >= 0 then Inc(D);
+      Any := True;
+    end
+    else if (S[I] = '.') or (S[I] = ',') then D := 0
+    else if Any then
+    begin
+      if D <= 0 then V := V * 10;
+      if (K > 3) or (V < 50) or (V > 600) then Ok := False
+      else M[K] := V;
+      Inc(K);  V := 0;  D := -1;  Any := False;
+    end;
+  ParseMargins := Ok and (K = 4);
+END;
+
+{ Shift+F8, WordPerfect's format key: justification, page numbers, a
+  header, margins and paper for the whole document }
+PROCEDURE FormatMenu;
+VAR
+  K : Word;
+  S : STRING;
+  M : TMargins;
+BEGIN
+  DrawBar(STAT_Y, '~e^Format^~f  ' + KeyTag('J') + ' justify  ' +
+          KeyTag('Y') + ' hyphens  ' + KeyTag('G') + ' greys  ' +
+          KeyTag('N') + ' numbers  ' + KeyTag('H') + ' header  ' +
+          KeyTag('M') + ' margins  ' + KeyTag('T') + ' tabs  ' +
+          KeyTag('P') + ' paper', KeyTag('Esc'));
+  K := GetKey;
+  while K = K_SHOT do
+  begin
+    InPreview := True;  SaveShot;  InPreview := False;
+    K := GetKey;
+  end;
+  if K < 256 then K := Ord(UpCase(Chr(K)));
+  case K of
+    Ord('J'): HandleJustify;
+    Ord('Y'): HandleHyphen;
+    Ord('G'): begin
+                PrnGrey := not PrnGrey;
+                Modified := True;
+                if PrnGrey then Msg := 'Colours print as shades of grey'
+                else Msg := 'Colours print black';
+              end;
+    Ord('N'): begin
+                NumPos := (NumPos + 1) MOD 4;
+                Modified := True;
+                case NumPos of
+                  0: Msg := 'No page numbers';
+                  1: Msg := 'Page numbers: bottom centre';
+                  2: Msg := 'Page numbers: bottom right';
+                  3: Msg := 'Page numbers: top right';
+                end;
+              end;
+    Ord('H'): begin
+                HeaderS := Prompt('Header (empty: none):', HeaderS);
+                Modified := True;
+                if HeaderS = '' then Msg := 'No header'
+                else Msg := 'Header: ' + HeaderS;
+              end;
+    Ord('M'): begin
+                S := Prompt('Margins, mm (left right top bottom):',
+                            MmStr(MarginT[0]) + ' ' + MmStr(MarginT[1]) + ' ' +
+                            MmStr(MarginT[2]) + ' ' + MmStr(MarginT[3]));
+                if S = '' then
+                else if not ParseMargins(S, M) then
+                  Msg := 'Margins: four numbers from 5 to 60 mm'
+                else
+                begin
+                  Move(M, MarginT, SizeOf(MarginT));
+                  SetPage;
+                  Reflow;
+                  Modified := True;
+                  Msg := 'Margins ' + S + ' mm';
+                end;
+              end;
+    Ord('T'): begin
+                S := Prompt('Tab stops every ... mm:', MmStr(TabMm));
+                M[0] := 0;
+                if S <> '' then
+                  if ParseMargins(S + ' 10 10 10', M) then
+                  begin
+                    TabMm := M[0];
+                    SetPage;
+                    Reflow;
+                    Modified := True;
+                    Msg := 'Tab stops every ' + MmStr(TabMm) + ' mm';
+                  end
+                  else
+                    Msg := 'Tabs: from 5 to 60 mm';
+              end;
+    Ord('P'): begin
+                Paper := 1 - Paper;
+                SetPage;
+                Reflow;
+                Modified := True;
+                if Paper = 1 then Msg := 'Paper: Letter (8.5 x 11 in)'
+                else Msg := 'Paper: A4';
+              end;
+    K_QUIT: Quit := True;
+  end;
+END;
+
+{ the cursor is in a rule's paragraph }
+FUNCTION InRule : Boolean;
+BEGIN
+  InRule := FmtAt(ParaHead(Cur)) AND F_KIND = F_RULE;
+END;
+
 PROCEDURE MoveTo(P : Word; Ext : Boolean);
 BEGIN
   if Ext then
@@ -3838,6 +2233,152 @@ BEGIN
   else
     SelA := -1;
   Cur := P;
+END;
+
+VAR
+  Dragging : Boolean;              { the left button went down in the text }
+  ClickT : LongInt;                { the last click: time, place }
+  ClickX, ClickY : Integer;
+
+{ a click puts the cursor there (with Shift: the selection to there),
+  a drag selects, a double click selects a word }
+PROCEDURE MouseKey(K : Word; Ext : Boolean);
+VAR
+  I : Integer;
+  P, A : Word;
+  T : LongInt;
+
+  FUNCTION InWord(C : Char) : Boolean;
+  BEGIN
+    InWord := C in ['A'..'Z', 'a'..'z', '0'..'9', ''''];
+  END;
+
+BEGIN
+  MovePointer(MseX, MseY);
+  if (K = K_MDOWN) and (MseY > ViewY1) then Exit;
+  if (K = K_MDRAG) and not Dragging then Exit;
+  I := LineAtY(MseY);
+  P := PosAtX(I, MseX);
+  if K = K_MDOWN then
+  begin
+    T := GetTicks;
+    if (Abs(MseX - ClickX) <= 3) and (Abs(MseY - ClickY) <= 3) and
+       (ScriptOn or (T - ClickT <= 9)) and (ClickT >= 0) then
+    begin
+      { a double click: the word }
+      A := P;
+      while (A > 0) and InWord(Txt^[A - 1]) do Dec(A);
+      while (P < TLen) and InWord(Txt^[P]) do Inc(P);
+      SelA := A;  Cur := P;
+      ClickT := -1;
+      Dragging := False;
+      Exit;
+    end;
+    ClickT := T;  ClickX := MseX;  ClickY := MseY;
+    MoveTo(P, Ext);
+    Dragging := True;
+  end
+  else
+  begin
+    ClickT := -1;
+    MoveTo(P, True);
+  end;
+END;
+
+VAR
+  AllSel : Boolean;                { Ctrl+A in a document larger than the
+                                     window: the next key decides }
+
+{ a style key for the whole document, a window at a time: each window
+  from where the one before ended; on or off as for the first
+  character }
+PROCEDURE AllApply(K : Word);
+VAR
+  Pos0, Pos : LongInt;
+  A, P0 : Word;
+  On, Done : Boolean;
+  C, Bit, Op : Byte;
+BEGIN
+  DrawBar(STAT_Y, '~e^Whole document^~f ...', '');
+  Pos0 := HeadLen + Cur;
+  UndoOpen := False;
+  WinSeek(0);
+  { the first character of body text decides (headings are bold) }
+  P0 := 0;
+  while (P0 < TLen - 1) and ((Txt^[P0] <= ' ') or (Att^[P0] SHR 6 = 1) or
+        (Att^[P0] SHR 6 = 2)) do Inc(P0);
+  Bit := 0;  Op := 0;  C := 0;
+  case K of
+    K_ALTB: Bit := A_BOLD;
+    K_ALTI: Bit := A_ITAL;
+    K_ALTU: Bit := ST_U;
+    K_ALTK: Bit := ST_S;
+  end;
+  if (K = K_ALTB) or (K = K_ALTI) then On := Att^[P0] AND Bit = 0
+  else if (K = K_ALTU) or (K = K_ALTK) then
+  begin
+    On := StyDec(Att^[P0]) AND Bit = 0;
+    if On then Op := 1 else Op := 2;
+  end
+  else if K = K_ALTC then C := (StyCol(Att^[P0]) + 1) MOD 15;
+  Pos := 0;  Done := False;
+  repeat
+    A := Word(Pos - HeadLen);
+    if A < TLen then
+      case K of
+        K_ALTB, K_ALTI:
+          if On then SetAttrs(A, TLen, Bit, Bit) else SetAttrs(A, TLen, Bit, 0);
+        K_ALTU, K_ALTK: StyApply(A, TLen, Op, Bit);
+        K_ALTC: StyApply(A, TLen, 0, C);
+        K_F5, K_F6, K_F8:
+          begin
+            SelA := A;  Cur := TLen;
+            StyleKey(K - K_F5);
+          end;
+        K_F7:
+          begin
+            SelA := A;  Cur := TLen;
+            SetHeading(2);
+          end;
+      end;
+    Pos := HeadLen + TLen;
+    if (Pos >= DocLen) or (Msg <> '') then Done := True
+    else WinSeek(Pos);
+  until Done;
+  WinSeek(Pos0);
+  FullRedraw := True;
+  if Msg = '' then Msg := 'Done for the whole document';
+END;
+
+{ Del after Ctrl+A in a large document: all of it, the page settings
+  kept }
+PROCEDURE AllDelete;
+VAR
+  K : Word;
+  N : STRING;
+BEGIN
+  DrawBar(STAT_Y, '~e^Delete the whole document?^~f  Y / N', '');
+  K := GetKey;
+  while K = K_SHOT do
+  begin
+    InPreview := True;  SaveShot;  InPreview := False;
+    K := GetKey;
+  end;
+  if (K < 256) and (UpCase(Chr(K)) = 'Y') then
+  begin
+    N := DocName;
+    MdSettingsOut;
+    NewDoc;
+    MdSettingsIn;
+    DocName := N;
+    Modified := True;
+    LayoutAll;
+    Cur := 0;
+    FullRedraw := True;
+    Msg := 'Deleted';
+  end
+  else
+    SelA := -1;
 END;
 
 FUNCTION AskSave : Boolean;    { False = cancelled }
@@ -3866,17 +2407,52 @@ VAR
   OldCur : Word;
   OldSel : LongInt;
   OldLine, OldTop, I, X, N : Integer;
-  Ext, KeepGoal, StyleKey : Boolean;
+  Ext, KeepGoal, IsStyle, Typing : Boolean;
+  PS, Q : Word;
+  F : Byte;
   Lo, Hi : LongInt;
   S : STRING;
-  T : ARRAY[0..3] OF Char;
-  A : ARRAY[0..3] OF Byte;
+  T : ARRAY[0..31] OF Char;
+  A : ARRAY[0..31] OF Byte;
 BEGIN
   OldCur := Cur;  OldSel := SelA;  OldLine := CurLineIdx;
   OldTop := TopLine;  LayoutTouched := False;
+  if (K = K_MMOVE) or (K = K_MUP) then
+  begin
+    MovePointer(MseX, MseY);
+    if K = K_MUP then Dragging := False;
+    Exit;
+  end;
+  { a key starts a new action for undo; typing on stays in the last }
+  Typing := IsTyped(K) and not HasSel;
+  if not (Typing and WasTyping) then UndoOpen := False;
+  WasTyping := Typing;
   Ext := ShiftDown;
   KeepGoal := False;
-  Msg := '';
+  if K <> K_SHOT then Msg := '';     { a script's screenshot shows it }
+  if AllSel and (K <> K_SHOT) then
+  begin
+    { Ctrl+A in a document larger than the window }
+    AllSel := False;
+    if (K = K_ALTB) or (K = K_ALTI) or (K = K_ALTU) or (K = K_ALTK) or
+       (K = K_ALTC) or ((K >= K_F5) and (K <= K_F8)) then
+    begin
+      AllApply(K);
+      K := K_NONE;
+    end
+    else if (K = K_DEL) or (K = 8) then
+    begin
+      AllDelete;
+      K := K_NONE;
+    end
+    else if (K = 3) or (K = 24) then
+    begin
+      Msg := 'The whole document is too large for the clipboard';
+      K := K_NONE;
+    end
+    else
+      SelA := -1;
+  end;
   case K of
     K_SHON: ScriptShift := True;
     K_SHOFF: ScriptShift := False;
@@ -3892,8 +2468,8 @@ BEGIN
     K_RIGHT: if Cur < TLen then MoveTo(Cur + 1, Ext) else MoveTo(Cur, Ext);
     K_HOME: MoveTo(Lines^[CurLineIdx].Start, Ext);
     K_END: MoveTo(LineEndPos(CurLineIdx), Ext);
-    K_CHOME: MoveTo(0, Ext);
-    K_CEND: MoveTo(TLen, Ext);
+    K_CHOME: if NHead > 0 then WinSeek(0) else MoveTo(0, Ext);
+    K_CEND: if NTail > 0 then WinSeek(DocLen) else MoveTo(TLen, Ext);
     K_UP, K_DOWN, K_PGUP, K_PGDN:
       begin
         if GoalX < 0 then GoalX := PenAt(CurLineIdx, Cur);
@@ -3923,33 +2499,120 @@ BEGIN
         end;
         MoveTo(PosAtX(I, GoalX), Ext);
       end;
-    1: begin                          { Ctrl+A }
+    1: begin                       { Ctrl+A }
          SelA := 0;  Cur := TLen;
+         if NHead + NTail > 0 then
+         begin
+           AllSel := True;
+           Msg := 'All selected: a style key or Del for the whole document';
+         end;
        end;
     3: CopySel;
-    24: begin CopySel; DeleteSel; end;
-    22: Paste;
-    8: if HasSel then DeleteSel
-       else if Cur > 0 then
-       begin
-         Dec(Cur);
-         DeleteAt(Cur, 1);
-       end;
-    K_DEL: if HasSel then DeleteSel
-           else if Cur < TLen then DeleteAt(Cur, 1);
-    13: begin
-          N := TLen;
-          TypeChar(CH_PARA, CurAttr);
-          if TLen > N then CheckTyped(Cur - 1);
+    24: begin
+          CopySel;  DeleteSel;
+          CleanCodes(Cur, Cur);
         end;
-    9: begin
-         DeleteSel;
-         for I := 0 to 3 do
+    22: if InRule then
+          Msg := 'A rule holds no text'
+        else
+        begin
+          if HasSel and (SelA < Cur) then N := SelA else N := Cur;
+          Paste;
+          CleanCodes(N, Cur);
+        end;
+    K_CF: Find(True);
+    K_CG: Find(False);
+    K_CR: Replace;
+    K_CW: WordCount;
+    K_CZ: UndoLast;
+    8: begin
+         if HasSel then DeleteSel
+         else if Cur > 0 then
          begin
-           T[I] := ' ';  A[I] := CurAttr;
+           Dec(Cur);
+           DeleteAt(Cur, 1);
          end;
-         if InsertAt(Cur, T, A, 4) then Cur := Cur + 4;
+         CleanCodes(Cur, Cur);
        end;
+    K_DEL: begin
+             if HasSel then DeleteSel
+             else if Cur < TLen then DeleteAt(Cur, 1);
+             CleanCodes(Cur, Cur);
+           end;
+    13: begin
+          PS := ParaHead(Cur);
+          F := FmtAt(PS);
+          if (F AND F_KIND in [F_BULLET, F_NUM, F_QUOTE]) and not HasSel and
+             (Cur = PS + 1) and ((Cur >= TLen) or (Txt^[Cur] = CH_PARA)) then
+            SetParaFmt(PS, 0)            { Enter in an empty item: list ends }
+          else if (F AND F_KIND = F_TABLE) and not HasSel and EmptyRow(PS) then
+          begin
+            { Enter in an empty row: the table ends }
+            Q := ParaEnd(PS);
+            if (Q > PS) and ((Q >= TLen) or (Txt^[Q - 1] = CH_PARA)) then
+              if Txt^[Q - 1] = CH_PARA then Dec(Q);
+            if Q > PS + 1 then DeleteAt(PS + 1, Q - PS - 1);
+            Cur := PS + 1;
+            SetParaFmt(PS, 0);
+          end
+          else
+          begin
+            N := TLen;
+            TypeChar(CH_PARA, CurAttr);
+            if TLen > N then CheckTyped(Cur - 1);
+            { a new item, quote paragraph }
+            if (F AND F_KIND in [F_BULLET, F_NUM, F_QUOTE]) and (TLen > N) then
+            begin
+              T[0] := CH_FMT;  A[0] := F;
+              if InsertAt(Cur, T, A, 1) then Inc(Cur);
+            end
+            else if (F AND F_KIND = F_TABLE) and (TLen > N) then
+            begin
+              { a new row with as many cells as the one above }
+              T[0] := CH_FMT;  A[0] := F;
+              N := 1;
+              Q := PS;
+              while (Q < Cur - 1) and (N < 30) do
+              begin
+                if Txt^[Q] = CH_TAB then
+                begin
+                  T[N] := CH_TAB;  A[N] := CurAttr;  Inc(N);
+                end;
+                Inc(Q);
+              end;
+              Q := Cur;
+              while (Q < TLen) and (Txt^[Q] <> CH_PARA) and (N < 30) do
+              begin
+                if Txt^[Q] = CH_TAB then N := 30;
+                Inc(Q);
+              end;
+              if N = 30 then N := 1;    { the rest of the row came down }
+              if InsertAt(Cur, T, A, N) then Inc(Cur);
+            end;
+          end;
+        end;
+    K_STAB: if not ItemLevel(False) then;
+    K_ALTL: CycleFmt(False);
+    K_ALTQ: CycleFmt(True);
+    K_ALTH: InsertRule;
+    K_ALTJ: HandleJustify;
+    K_SF8: FormatMenu;
+    K_AF3: ToggleReveal;
+    K_AF1: Thesaurus;
+    K_ALTU: ToggleDeco(ST_U);
+    K_ALTK: ToggleDeco(ST_S);
+    9: if not ItemLevel(True) then
+       begin
+         if InRule then Msg := 'No text in a rule'
+         else
+         begin
+           DeleteSel;
+           T[0] := CH_TAB;  A[0] := CurAttr;
+           if InsertAt(Cur, T, A, 1) then Inc(Cur);
+         end;
+       end;
+    K_ALTT: TableKey;
+    K_MDOWN, K_MDRAG: MouseKey(K, Ext);
     27: if AskSave then Quit := True;
     K_F1: ShowHelp;
     K_F2: begin
@@ -3972,10 +2635,10 @@ BEGIN
             S := Prompt('Image (PGM):', 'SPHERES.PGM');
             if S <> '' then InsertImage(S);
           end;
-    K_F5: SetStyle(0);
-    K_F6: SetStyle(1);
-    K_F7: SetStyle(2);
-    K_F8: SetStyle(3);
+    K_F5: StyleKey(0);
+    K_F6: StyleKey(1);
+    K_F7: StyleKey(2);
+    K_F8: StyleKey(3);
     K_SF7: Preview;
     K_F10: SpellCheck;
     K_ALTS: if not SpOk then Msg := 'No dictionary (' + DicName + ')'
@@ -4001,17 +2664,25 @@ BEGIN
                      IntStr(GAMMA10[GammaIdx] MOD 10) + '  (Alt+G)';
             end;
   else
-    if (K >= 32) and (K <= 126) then
-    begin
-      N := TLen;
-      TypeChar(Chr(K), CurAttr);
-      if (TLen > N) and not IsWC(Chr(K)) then CheckTyped(Cur - 1);
-    end;
+    if IsTyped(K) then
+      if InRule then
+        Msg := 'A rule holds no text: Enter adds a paragraph after it'
+      else
+      begin
+        N := TLen;
+        TypeChar(Chr(K), CurAttr);
+        if (TLen > N) and not IsWC(Chr(K)) then CheckTyped(Cur - 1);
+      end;
   end;
+  { the cursor never stands before a format code: it is the place
+    after it (Left: the end of the paragraph before) }
+  if (Cur < TLen) and (Txt^[Cur] = CH_FMT) then
+    if (K = K_LEFT) and (Cur > 0) then Dec(Cur) else Inc(Cur);
   if not KeepGoal then GoalX := -1;
-  StyleKey := (K = K_ALTB) or (K = K_ALTI) or (K = K_ALTC) or
-              ((K >= K_F5) and (K <= K_F8));
-  if not StyleKey then
+  IsStyle := (K = K_ALTB) or (K = K_ALTI) or (K = K_ALTC) or
+             (K = K_ALTU) or (K = K_ALTK) or
+             ((K >= K_F5) and (K <= K_F8));
+  if not IsStyle then
     if (Cur <> OldCur) or (K = 8) or (K = K_DEL) then UpdateTypeAttr;
   if Cur > TLen then Cur := TLen;
 
@@ -4149,6 +2820,7 @@ BEGIN
   for I := 1 to 100 do FillBg(DOC_Y0, DOC_Y0 + 19);
   PT[5] := GetTicks - T0;
   Modified := False;
+  StDone;
   LeaveGraphics;
   {$IFDEF HARDWARE}
   Assign(Output, '');
@@ -4194,6 +2866,103 @@ BEGIN
 END;
 
 { ===============================================================
+  Startup: the 386 needs seconds from the prompt to the page, so a
+  text-mode splash shows each loading step until the graphics mode,
+  then the status bar says what opens.  T reports the steps' times.
+  =============================================================== }
+CONST
+  NSTEP = 7;
+  STEP_NAME : ARRAY[0..NSTEP - 1] OF STRING[10] =
+    ('fonts', 'store', 'dictionary', 'mouse', 'mode', 'document',
+     'screen');
+  SPL_W = 52;                        { the box, inside }
+  SPL_BAR = 44;
+VAR
+  StepT : ARRAY[0..NSTEP] OF LongInt;  { BIOS ticks as each step starts }
+  ShowTimes : Boolean;
+  SplX, SplY : Integer;
+
+{$IFNDEF FRONTLINUX}
+PROCEDURE SplashLine(Y : Integer; S : STRING);
+VAR L : Integer;
+BEGIN
+  GotoXY(SplX, SplY + Y);
+  Write(#186);
+  L := (SPL_W - Length(S)) DIV 2;
+  Write('' : L, S, '' : SPL_W - L - Length(S));
+  Write(#186);
+END;
+
+PROCEDURE SplashBox;
+VAR
+  R : Registers;
+  I : Integer;
+  Line : STRING;
+BEGIN
+  R.AH := $01;  R.CX := $2000;       { no cursor }
+  Intr($10, R);
+  TextAttr := $1F;                   { white on blue }
+  ClrScr;
+  SplX := (80 - SPL_W - 2) DIV 2 + 1;
+  SplY := (Hi(WindMax) + 1 - 11) DIV 2 + 1;
+  Line[0] := Chr(SPL_W);
+  FillChar(Line[1], SPL_W, #205);
+  GotoXY(SplX, SplY);  Write(#201, Line, #187);
+  SplashLine(1, '');
+  TextAttr := $1E;                   { yellow }
+  SplashLine(2, 'C E G W R I T E');
+  TextAttr := $1F;
+  SplashLine(3, 'a word processor for the Edsun CEG/DAC');
+  SplashLine(4, '640 x 480, every glyph anti-aliased by the RAMDAC');
+  SplashLine(5, '');
+  SplashLine(6, '');
+  SplashLine(7, '');
+  SplashLine(8, '');
+  GotoXY(SplX, SplY + 9);  Write(#200, Line, #188);
+END;
+{$ENDIF}
+
+{ step N begins: S says what loads }
+PROCEDURE Step(N : Integer; S : STRING);
+{$IFNDEF FRONTLINUX}
+VAR
+  Bar : STRING;
+  F : Integer;
+{$ENDIF}
+BEGIN
+  StepT[N] := GetTicks;
+  {$IFNDEF FRONTLINUX}
+  if N = 0 then SplashBox;
+  if N >= 5 then Exit;               { the graphics mode is on }
+  SplashLine(6, S + ' ...');
+  F := (N * SPL_BAR) DIV 4;
+  Bar[0] := Chr(SPL_BAR);
+  FillChar(Bar[1], F, #219);
+  FillChar(Bar[F + 1], SPL_BAR - F, #176);
+  SplashLine(7, Bar);
+  {$ENDIF}
+END;
+
+FUNCTION Secs(T : LongInt) : STRING;
+VAR S : STRING;
+BEGIN
+  if T < 0 then T := T + 1573040;    { midnight }
+  T := (T * 1000 + 91) DIV 182;      { 1/100 s }
+  S := IntStr(T MOD 100);
+  if Length(S) < 2 then S := '0' + S;
+  Secs := IntStr(T DIV 100) + '.' + S;
+END;
+
+PROCEDURE StepTimes;
+VAR I : Integer;
+BEGIN
+  Write('startup:');
+  for I := 0 to NSTEP - 1 do
+    Write(' ', STEP_NAME[I], ' ', Secs(StepT[I + 1] - StepT[I]), ',');
+  WriteLn(' total ', Secs(StepT[NSTEP] - StepT[0]), ' s');
+END;
+
+{ ===============================================================
   Main
   =============================================================== }
 VAR
@@ -4207,8 +2976,9 @@ VAR
   {$ENDIF}
 BEGIN
   DoBench := False;  DoDump := False;  UsePascal := False;
-  UseEms := True;
-  ScriptOn := False;  FileArg := '';
+  UseEms := True;  UseSwap := False;  UsePS := False;  UseDot := False;
+  ScriptOn := False;  FileArg := '';  ShowTimes := False;
+  ProgOn := False;
   DicName := DIC_NAME;  BeepN := 0;  Beeping := False;
   NBad := 0;  UlN := 0;  UlRow := 0;
   {$IFDEF HARDWARE}
@@ -4223,6 +2993,18 @@ BEGIN
     else if UpStr(Arg) = 'R' then UsePascal := True
     else if UpStr(Arg) = 'D' then DoDump := True
     else if UpStr(Arg) = 'E' then UseEms := False
+    else if UpStr(Arg) = 'W' then UseSwap := True
+    else if UpStr(Arg) = 'T' then ShowTimes := True
+    else if UpStr(Arg) = 'PS' then UsePS := True
+    else if UpStr(Arg) = '9' then UseDot := True
+    else if UpStr(Arg) = '9H' then
+    begin
+      UseDot := True;  DotH := 240;
+    end
+    else if UpStr(Arg) = '9D' then
+    begin
+      UseDot := True;  DotV := 72;
+    end
     else if UpStr(Copy(Arg, 1, 2)) = 'K=' then LoadScript(Copy(Arg, 3, 79))
     else if UpStr(Copy(Arg, 1, 2)) = 'S=' then DicName := Copy(Arg, 3, 79)
     else if (Length(Arg) = 2) and (UpCase(Arg[1]) = 'G') and
@@ -4249,12 +3031,34 @@ BEGIN
   begin
     Img[I].Used := False;  Img[I].Name := '';  Img[I].EH := 0;
   end;
+  Step(0, 'Reading the glyph fonts');
   OpenFont;
   GlyphEms;
   LoadSets;
   BuildCodeTab;
+  { the store for long documents (EMS 4.0), then the dictionary }
+  New(HeadS);  New(TailS);
+  New(UndoL[0]);  New(UndoL[1]);
+  UndoCur := 0;  UndoClear;
+  FindS := '';  ReplS := '';  WasTyping := False;  Justify := False;
+  PrnGrey := False;  UseShade := False;  PrnShadeNow := 100;
+  RevealOn := False;  ViewY1 := DOC_Y1;
+  Step(1, 'Setting up the document store');
+  WinOk := StInit(UseEms, UseSwap);
+  WinMoves := 0;
+  WinReset;
   { the dictionary: its leaves go to EMS after the glyphs }
   SpellOn := False;
+  { the .HYP of the same name (the last dot, after any directory) }
+  HyFile := DicName;
+  I := Length(HyFile);
+  while (I > 0) and not (HyFile[I] in ['.', '\', '/', ':']) do Dec(I);
+  if (I > 0) and (HyFile[I] = '.') then HyFile := Copy(HyFile, 1, I - 1);
+  ThFile := HyFile + '.THS';
+  HyFile := HyFile + '.HYP';
+  HyEms := UseEms;  Hyphen := False;  HyLines := 0;
+  if DicName <> '' then Step(2, 'Opening the dictionary ' + DicName)
+  else Step(2, 'No dictionary');
   if DicName <> '' then
     if SpOpen(DicName, UseEms) then
     begin
@@ -4262,8 +3066,11 @@ BEGIN
       if SpUserOpen(DIC_USER) then;
     end;
 
+  Step(3, 'Looking for a mouse');
 {$IFDEF HARDWARE}
+  MouseInit;                         { before the mode: a reset may set it }
   CheckBreak := False;               { Ctrl+C is copy }
+  Step(4, 'Switching to 640 x 480 with CEG');
   SetVideoMode(CEG_VMODE);           { $5F: 640x480x256 }
   Reg.AH := $0F;
   Intr($10, Reg);
@@ -4289,6 +3096,7 @@ BEGIN
   Port[$3D4] := $09;  V := Port[$3D5];
   Port[$3D5] := (V AND $BF) OR (((DOC_H - 1) SHR 3) AND $40);
 {$ELSE}
+  Step(4, '');
   WindowTitle := 'CEGWRITE  640x480  CEG Mode 15';
   GraphDriver := VESA;
   GraphMode   := CEG_M_VESA_32BPP;
@@ -4311,7 +3119,6 @@ BEGIN
   for I := 0 to 15 do
     CegSetPal8(I, VGA_PAL_R[I], VGA_PAL_G[I], VGA_PAL_B[I]);
   SetRamp;
-  if DoDump then CegDumpStart('CEGWRITE.VRM');
 
   FillChar(PageBg, SCR_W, DESK_C);
   FillChar(PageBg[PAGE_X0], PAGE_X1 - PAGE_X0 + 1, PAGE_C);
@@ -4325,11 +3132,16 @@ BEGIN
   New(Sums);
   ForgetScreen;
   New(StatRows);
-  PvTabs := False;  InPreview := False;
+  PvTabs := False;  InPreview := False;  PvN := 1;
   PutC0 := 0;  PutC1 := NCHUNK - 1;
   StatOk := False;  ClipLo := 0;  ClipHi := SCR_H - 1;
   EmitTo := NIL;  EmitClrN := 0;
   PutBytes := 0;  SkipRows := 0;
+  New(PtrSave);  New(PtrRow);  New(PtrOld);
+  PtrOn := False;  MouseWanted := False;
+  MseX := SCR_W DIV 2;  MseY := SCR_H DIV 2;  MseB := 0;
+  Dragging := False;  ClickT := -1;  ClickX := -99;  ClickY := -99;
+  AllSel := False;
   VerifyN := 0;  VerifyBad := 0;  VerifyFirst := 0;
   RtN := 0;  RtBad := 0;  RtFirst := 0;  RtPos := 0;
   {$IFDEF FRONTLINUX}
@@ -4340,6 +3152,12 @@ BEGIN
   {$ENDIF}
   ShowBase;
   NewDoc;
+  { what opens and how far, in the status bar (not in the dump) }
+  Step(5, '');
+  FillBg(DOC_Y0, DOC_Y1);            { the empty page, until it fills }
+  ProgOn := True;  ProgPct := -1;  ProgWhat := '';
+  if FileArg <> '' then DrawBar(STAT_Y, '~e^Opening^~f ' + FileArg + ' ...', '')
+  else DrawBar(STAT_Y, '~e^Starting^~f ...', '');
   if FileArg <> '' then
   begin
     if not LoadDoc(FileArg) then
@@ -4354,25 +3172,36 @@ BEGIN
     WelcomeImage;
     LayoutAll;
   end;
+  ProgOn := False;
+  if DoDump then CegDumpStart('CEGWRITE.VRM');
   CurLineIdx := 0;
   FullRedraw := True;
+  Step(6, '');
   EnsureVisible;
   Redraw;
+  StepT[NSTEP] := GetTicks;
   if DoBench then Bench;
 
   while not Quit do
   begin
+    MouseWanted := True;
     K := GetKey;
+    MouseWanted := False;
     HandleKey(K);
-    { more keys waiting: handle them first, draw once }
+    { the window around the cursor; more keys waiting: handle them
+      first, draw once }
     if not Quit then
+    begin
+      WinBalance;
       if ScriptOn or not KeyPressed then Redraw;
+    end;
   end;
 
   CegDumpStop;
+  StDone;
   LeaveGraphics;
   {$IFDEF HARDWARE}
-  if (VerifyN > 0) or (RtN > 0) then
+  if (VerifyN > 0) or (RtN > 0) or ShowTimes then
   begin
     Assign(Output, '');
     Rewrite(Output);
@@ -4388,7 +3217,18 @@ BEGIN
     if SpOk then
       WriteLn('spelling: ', SpChecks, ' words checked, ', SpProbes,
               ' lookups, ', SpReads, ' leaves read, ', BeepN, ' beeps');
+    if WinMoves > 0 then
+      if StDisk then
+        WriteLn('document window: ', WinMoves, ' segments moved, ',
+                DocLen, ' characters, swap file')
+      else
+        WriteLn('document window: ', WinMoves, ' segments moved, ',
+                DocLen, ' characters, ', StPages, ' EMS pages');
   end;
+  if ShowTimes then StepTimes;
+  {$IFNDEF FPC}
+  WriteLn('heap at exit: ', MemAvail, ' bytes free, largest block ', MaxAvail);
+  {$ENDIF}
   if RtN > 0 then
   begin
     Write('Markdown round trips: ', RtN - RtBad, ' of ', RtN, ' equal');

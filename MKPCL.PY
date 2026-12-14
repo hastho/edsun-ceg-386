@@ -10,19 +10,20 @@ glyph becomes a 52 dot printer glyph, both 12.5 points.  Hinted by the
 fonts' own TrueType bytecode (classic v35 interpreter), rendered 1-bit.
 
 Each set is stored as PCL 5 commands are made of it, so CEGWRITE only
-copies it to the printer: a 64-byte bitmap font header (format 0) and,
-for ASCII 32..126, a 16-byte character descriptor (format 4, class 1)
+copies it to the printer: a 64-byte bitmap font header (format 0, 8 bit, Latin-1) and,
+for ASCII 32..126 and then the Latin-1 letters in EXTRA, a 16-byte character descriptor (format 4, class 1)
 with its raster rows.  CEGWRITE writes the screen advance into each
 descriptor's delta X before sending it: the printed lines then break
 and space exactly as on screen.
 
 File layout (little endian unless said):
-  'CPF1', nsets (u16)
+  'CPF2', nsets (u16)
   nsets x 12-byte headers: face (u8), screen ppem (u8), 0, 0,
                            offset (u32, from file start), size (u32)
   set data:
     PCL font header, 64 bytes (big endian, as PCL wants it)
-    95 x: length (u16), then that many bytes: descriptor + raster
+    127 x: length (u16), then that many bytes: descriptor + raster
+          (ASCII 32..126, then the codes in EXTRA)
           (descriptor big endian; delta X at bytes 14..15)
 
 Fonts: DejaVu Sans and DejaVu Sans Mono (Bitstream Vera licence: free
@@ -35,6 +36,8 @@ os.environ["FREETYPE_PROPERTIES"] = "truetype:interpreter-version=35"
 import freetype  # noqa: E402
 
 DJ = "/usr/share/fonts/truetype/dejavu/"
+# the Latin-1 letters after ASCII (CEGPRN.PAS has the same list)
+EXTRA = "ÄÖÜäöüßéèêëàâçîïôûùñÉÀáíóúÇ§°£«»"
 FONTS = [DJ + f for f in (
     "DejaVuSans.ttf", "DejaVuSansMono.ttf", "DejaVuSans-Bold.ttf",
     "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf",
@@ -56,12 +59,12 @@ def font_header(fi, ppem, asc, desc, cellw, space_adv, xh):
     """PCL 5 bitmap font header, format 0, 64 bytes."""
     h = bytearray()
     h += be16(64)                      # descriptor size
-    h += bytes([0, 0, 0, 0])           # format 0, type 0 (7 bit), style MSB, reserved
+    h += bytes([0, 1, 0, 0])           # format 0, type 1 (8 bit: 32..127, 160..255), style MSB, reserved
     h += be16(asc)                     # baseline position (dots from the cell top)
     h += be16(cellw)                   # cell width
     h += be16(asc + desc)              # cell height
     h += bytes([0, 0 if fi in MONO else 1])   # orientation, spacing
-    h += be16(21)                      # symbol set 0U (ASCII)
+    h += be16(14)                      # symbol set 0N (ISO 8859-1 Latin 1)
     h += be16(space_adv * 4)           # pitch (quarter dots)
     h += be16(ppem * SCALE * 4)        # height (quarter dots)
     h += be16(xh * 4)                  # x-height (quarter dots)
@@ -73,7 +76,7 @@ def font_header(fi, ppem, asc, desc, cellw, space_adv, xh):
     h += struct.pack(">bB", -max(3, ppem * SCALE // 12), max(1, ppem * SCALE // 16))
     h += be16(asc + desc)              # text height
     h += be16(space_adv)               # text width
-    h += be16(32) + be16(126)          # first, last code
+    h += be16(32) + be16(255)          # first, last code
     h += bytes([0, 0])                 # pitch, height extended
     h += be16(0)                       # cap height
     h += struct.pack(">I", 0)          # font number
@@ -91,7 +94,7 @@ def render_set(path, fi, ppem):
              freetype.FT_LOAD_TARGET_MONO)
     chars = []
     maxw = 1
-    for code in range(32, 127):
+    for code in list(range(32, 127)) + [ord(c) for c in EXTRA]:
         face.load_char(chr(code), flags)
         gs = face.glyph
         bm = gs.bitmap
@@ -129,7 +132,7 @@ def main():
     for fi, path in enumerate(FONTS):
         for ppem in SIZES[fi]:
             sets.append((fi, ppem, render_set(path, fi, ppem)))
-    out = bytearray(b"CPF1" + struct.pack("<H", len(sets)))
+    out = bytearray(b"CPF2" + struct.pack("<H", len(sets)))
     ofs = len(out) + 12 * len(sets)
     for fi, ppem, data in sets:
         out += struct.pack("<BBBBII", fi, ppem, 0, 0, ofs, len(data))

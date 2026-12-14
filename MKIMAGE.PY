@@ -7,7 +7,11 @@ image carries no third-party rights.  Smooth gradients (sky, sphere
 shading, soft shadows) are what CEG blends render without banding.
 
 Usage:  python3 MKIMAGE.PY      -> SPHERES.PGM
+        python3 MKIMAGE.PY BIG  -> also BIG.PGM, the same scaled to
+                                   1024x800 (TSTWRITE.BAT's too-large
+                                   image test)
 """
+import sys
 import numpy as np
 
 W, H = 320, 200
@@ -84,6 +88,15 @@ def main():
         f.write(b"P5\n# CEGWRITE sample, ray traced by MKIMAGE.PY\n%d %d\n255\n" % (W, H))
         f.write(np.round(g).astype(np.uint8).tobytes())
     print("SPHERES.PGM", W, H)
+    if sys.argv[1:] == ["BIG"]:
+        bw, bh = 1024, 800
+        ys = np.minimum(np.arange(bh) * H // bh, H - 1)
+        xs = np.minimum(np.arange(bw) * W // bw, W - 1)
+        big = np.round(g).astype(np.uint8)[ys][:, xs]
+        with open("BIG.PGM", "wb") as f:
+            f.write(b"P5\n%d %d\n255\n" % (bw, bh))
+            f.write(big.tobytes())
+        print("BIG.PGM", bw, bh)
 
 
 main()

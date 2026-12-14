@@ -3,6 +3,11 @@
   (a unit of its own: TP6 gives each unit a 64 KB code segment)
   Markdown (a subset), the document format
     # / ##          heading 1 / heading 2 (headings are bold)
+    ### .. ######   heading 3 (heading 2's size), 4..6 (bold text)
+    - item / 1. item  bullet and numbered lists, two levels (indented
+                    by the parent's marker width)
+    > quote         a quote paragraph (> > for a second level)
+    ---             a rule
     paragraphs      separated by a blank line; &nbsp; alone = empty
     ``` fence       mono paragraphs without bold, italic or colour,
                     one line each
@@ -11,10 +16,13 @@
     **b** *i* ***bi***   bold, italic, both (_ and __ are read too)
     <span style="color:#aa0000">  one of the 16 VGA colours
     ![](NAME.PGM)   a greyscale image
-  Read as well: setext headings (=== / ---), list items and quotes
-  as plain paragraphs, links as their text, &amp; &lt; &gt; &quot;
+  Read as well: setext headings (=== / ---), * + and 1) items,
+  links as their text, &amp; &lt; &gt; &quot;
   &nbsp; &#NN;, UTF-8 punctuation and German umlauts as ASCII.
 ===================================================================}
+{$IFNDEF FPC}
+{$O+,F+}                           { overlaid in CEGWRITE (CEGOVR.PAS) }
+{$ENDIF}
 UNIT CEGMD;
 
 INTERFACE
@@ -28,23 +36,65 @@ TYPE
     free slot (the slot, or -1) }
   TMdImgName = FUNCTION(Slot : Integer) : STRING;
   TMdImgLoad = FUNCTION(Name : STRING) : Integer;
+  { reading a long document: called after a paragraph when the text
+    is longer than MdSpillAt; it may move text out and make Len less }
+  TMdSpill = PROCEDURE(VAR Len : Word);
+  { reading: Done of Total bytes (when MdProgOn) }
+  TMdProgress = PROCEDURE(Done, Total : LongInt);
+
+CONST
+  ST_U = $10;  ST_S = $20;  ST_FREE = $FF;   { style slots, see MdSty }
 
 VAR
   MdPalR, MdPalG, MdPalB : ARRAY[0..15] OF Byte;   { the 16 colours }
   MdMissing : Integer;             { images that did not load }
   MdFull : Boolean;                { the text did not fit }
   MdNoMem : Boolean;               { no heap for reading }
+  MdSpill : TMdSpill;
+  MdSpillAt : Word;                { 0: no spilling }
+  MdProgress : TMdProgress;
+  MdProgOn : Boolean;
+  { the page settings, written first as an HTML comment (only what is
+    not the default): justified, page numbers (0 none, 1 bottom, 2
+    right, 3 top), header text, margins (1/10 mm), paper (0 A4, 1
+    Letter) }
+  MdJustify : Boolean;
+  MdHyph    : Boolean;              { hyphenate }
+  MdGrey    : Boolean;              { colours printed as grey }
+  MdNumPos, MdPaper : Integer;
+  { the style slots: an attribute's low four bits pick one; each holds
+    a colour (bits 0..3) and underline / strikethrough, ST_FREE if
+    unused.  Reading Markdown fills them in order of use; a new
+    document has the 15 plain colours. }
+  MdSty : ARRAY[0..15] OF Byte;
+  MdHeader : STRING[60];
+  MdMargin : ARRAY[0..3] OF Integer;
+  MdTabs : Integer;                { tab stops, 1/10 mm }
 
 FUNCTION IsMd(Name : STRING) : Boolean;
 PROCEDURE MdWriteDoc(VAR F : FILE; Txt : PMdText; Att : PMdAttr;
                      TLen : Word; ImgName : TMdImgName);
+{ the same in parts of whole paragraphs (each part but the last ends
+  with a paragraph mark), First and Final as the parts come }
+PROCEDURE MdWritePart(VAR F : FILE; Txt : PMdText; Att : PMdAttr;
+                      TLen : Word; ImgName : TMdImgName;
+                      First, Final : Boolean);
 PROCEDURE MdReadDoc(VAR F : FILE; T : PMdText; A : PMdAttr;
                     VAR Len : Word; MaxLen : Word; ImgLoad : TMdImgLoad);
+PROCEDURE MdStyReset;
+FUNCTION MdSlot(Col, Dec : Byte) : Integer;
+
 
 IMPLEMENTATION
 
+USES CEGPRN;                       { GlyOf: the letters there are glyphs for }
+
 CONST
-  CH_PARA = #13;  CH_IMG = #1;
+  CH_PARA = #13;  CH_IMG = #1;  CH_FMT = #2;
+  F_BULLET = 1;  F_NUM = 2;  F_QUOTE = 3;  F_RULE = 4;
+  F_H3 = 5;  F_H4 = 6;  F_H5 = 7;  F_H6 = 8;  F_TABLE = 9;
+  F_KIND = $0F;  F_LVL = $10;
+  CH_TAB = #9;
   A_BOLD = $10;  A_ITAL = $20;
   COL_NAME : ARRAY[0..15] OF STRING[12] = (
     'Black', 'Blue', 'Green', 'Cyan', 'Red', 'Magenta', 'Brown',
@@ -53,6 +103,7 @@ CONST
 
 CONST
   MD_PARA = 32000;                 { longest paragraph read, bytes }
+  MD_BUF  = 16384;                 { the file is read in pieces }
   MD_PUNCT : SET OF Char = ['!'..'/', ':'..'@', '['..'`', '{'..'~'];
   HEXD : STRING[16] = '0123456789abcdef';
   CSS_N = 18;
@@ -79,6 +130,13 @@ BEGIN
   {$ELSE}
   HeapFree := MaxAvail;
   {$ENDIF}
+END;
+
+FUNCTION IntStr(V : LongInt) : STRING;
+VAR S : STRING;
+BEGIN
+  Str(V, S);
+  IntStr := S;
 END;
 
 FUNCTION IsMd(Name : STRING) : Boolean;
@@ -162,14 +220,175 @@ BEGIN
 END;
 
 { ---- writing ---- }
-PROCEDURE MdWriteDoc(VAR F : FILE; Txt : PMdText; Att : PMdAttr;
-                     TLen : Word; ImgName : TMdImgName);
+{ the writer's state between parts }
 VAR
   Buf : ARRAY[0..511] OF Char;
   BN : Integer;
-  P, Q, X : Word;
+  InFence, NeedBlank : Boolean;
+  NumCnt : ARRAY[0..1] OF Integer;   { numbered items so far, per level }
+  NumW0 : Integer;                   { marker width of the last item }
+  PrevItem : Boolean;                { the last paragraph was an item }
+  TabRows : Integer;                 { rows written of the table going on }
+  PrevFmt : Byte;                    { its format }
+
+CONST
+  MD_MARGIN0 : ARRAY[0..3] OF Integer = (183, 183, 200, 200);
+  NUM_NAME : ARRAY[1..3] OF STRING[6] = ('bottom', 'right', 'top');
+
+{ the 15 plain colours in slots 0..14 }
+PROCEDURE MdStyReset;
+VAR I : Integer;
+BEGIN
+  for I := 0 to 14 do MdSty[I] := I;
+  MdSty[15] := ST_FREE;
+END;
+
+{ the slot holding colour Col with decoration Dec, or a free one made
+  so; -1 when all are taken }
+FUNCTION MdSlot(Col, Dec : Byte) : Integer;
+VAR
+  I, F : Integer;
+  V : Byte;
+BEGIN
+  V := (Col AND 15) OR (Dec AND (ST_U OR ST_S));
+  F := -1;
+  for I := 15 downto 0 do
+    if MdSty[I] = V then F := I + 16;
+  if F >= 16 then MdSlot := F - 16
+  else
+  begin
+    for I := 15 downto 0 do
+      if MdSty[I] = ST_FREE then F := I;
+    if F >= 0 then MdSty[F] := V;
+    MdSlot := F;
+  end;
+END;
+
+{ 1/10 mm as text: 183 -> 18.3 }
+FUNCTION Tenth(V : Integer) : STRING;
+BEGIN
+  if V MOD 10 = 0 then Tenth := IntStr(V DIV 10)
+  else Tenth := IntStr(V DIV 10) + '.' + IntStr(V MOD 10);
+END;
+
+{ the settings that are not the defaults, for the comment line }
+FUNCTION Settings : STRING;
+VAR
+  S : STRING;
+  I : Integer;
+  M : Boolean;
+
+  PROCEDURE Add(T : STRING);
+  BEGIN
+    if S <> '' then S := S + '; ';
+    S := S + T;
+  END;
+
+BEGIN
+  S := '';
+  if MdJustify then Add('justify');
+  if MdHyph then Add('hyphenate');
+  if MdGrey then Add('greys');
+  if (MdNumPos >= 1) and (MdNumPos <= 3) then Add('numbers=' + NUM_NAME[MdNumPos]);
+  if MdHeader <> '' then Add('header=' + MdHeader);
+  M := False;
+  for I := 0 to 3 do if MdMargin[I] <> MD_MARGIN0[I] then M := True;
+  if M then
+    Add('margins=' + Tenth(MdMargin[0]) + ',' + Tenth(MdMargin[1]) + ',' +
+        Tenth(MdMargin[2]) + ',' + Tenth(MdMargin[3]));
+  if MdPaper = 1 then Add('paper=letter');
+  if MdTabs <> 127 then Add('tabs=' + Tenth(MdTabs));
+  Settings := S;
+END;
+
+{ read the settings from a comment's text }
+PROCEDURE ReadSettings(S : STRING);
+VAR
+  P, I, K, V, D : Integer;
+  T, Key, Val : STRING;
+BEGIN
+  P := Pos('cegwrite:', S);
+  if P = 0 then Exit;
+  S := Copy(S, P + 9, 255);
+  P := Pos('-->', S);
+  if P > 0 then S := Copy(S, 1, P - 1);
+  S := S + ';';
+  while S <> '' do
+  begin
+    P := Pos(';', S);
+    T := Copy(S, 1, P - 1);
+    Delete(S, 1, P);
+    while (T <> '') and (T[1] = ' ') do Delete(T, 1, 1);
+    while (T <> '') and (T[Length(T)] = ' ') do Delete(T, Length(T), 1);
+    P := Pos('=', T);
+    if P > 0 then
+    begin
+      Key := Copy(T, 1, P - 1);  Val := Copy(T, P + 1, 255);
+    end
+    else
+    begin
+      Key := T;  Val := '';
+    end;
+    if Key = 'justify' then MdJustify := True
+    else if Key = 'hyphenate' then MdHyph := True
+    else if Key = 'greys' then MdGrey := True
+    else if Key = 'header' then MdHeader := Copy(Val, 1, 60)
+    else if Key = 'paper' then
+    begin
+      if UpStr(Val) = 'LETTER' then MdPaper := 1;
+    end
+    else if Key = 'numbers' then
+    begin
+      for I := 1 to 3 do if Val = NUM_NAME[I] then MdNumPos := I;
+    end
+    else if Key = 'tabs' then
+    begin
+      V := 0;  D := -1;
+      for K := 1 to Length(Val) do
+        if Val[K] in ['0'..'9'] then
+        begin
+          if D < 1 then V := V * 10 + Ord(Val[K]) - 48;
+          if D >= 0 then Inc(D);
+        end
+        else if Val[K] = '.' then D := 0;
+      if D <= 0 then V := V * 10;
+      if (V >= 20) and (V <= 1000) then MdTabs := V;
+    end
+    else if Key = 'margins' then
+    begin
+      { four numbers in mm, one decimal }
+      Val := Val + ',';
+      for I := 0 to 3 do
+      begin
+        P := Pos(',', Val);
+        if P > 0 then
+        begin
+          T := Copy(Val, 1, P - 1);  Delete(Val, 1, P);
+          V := 0;  D := -1;
+          for K := 1 to Length(T) do
+            if T[K] in ['0'..'9'] then
+            begin
+              if D < 1 then V := V * 10 + Ord(T[K]) - 48;
+              if D >= 0 then Inc(D);
+            end
+            else if T[K] = '.' then D := 0;
+          if D <= 0 then V := V * 10;
+          if (V >= 0) and (V <= 1000) then MdMargin[I] := V;
+        end;
+      end;
+    end;
+  end;
+END;
+
+PROCEDURE MdWritePart(VAR F : FILE; Txt : PMdText; Att : PMdAttr;
+                      TLen : Word; ImgName : TMdImgName;
+                      First, Final : Boolean);
+VAR
+  P, P1, Q, X : Word;
   Cls : Integer;
-  InFence, NeedBlank, Plain, Last : Boolean;
+  Plain, Last : Boolean;
+  Fmt : Byte;
+  S : STRING;
 
   PROCEDURE Flush;
   BEGIN
@@ -177,11 +396,22 @@ VAR
     BN := 0;
   END;
 
-  PROCEDURE Ch(C : Char);
+  PROCEDURE Ch0(C : Char);
   BEGIN
     if BN >= SizeOf(Buf) then Flush;
     Buf[BN] := C;
     Inc(BN);
+  END;
+
+  { a character; a Latin-1 letter as UTF-8 }
+  PROCEDURE Ch(C : Char);
+  BEGIN
+    if C < #128 then Ch0(C)
+    else
+    begin
+      Ch0(Chr($C0 OR (Ord(C) SHR 6)));
+      Ch0(Chr($80 OR (Ord(C) AND $3F)));
+    end;
   END;
 
   PROCEDURE Str(S : STRING);
@@ -225,19 +455,28 @@ VAR
     PlainRange := R;
   END;
 
-  FUNCTION Key(X : Word) : Byte;
-  VAR K : Byte;
+  { a run's style: bold and italic, and the slot's colour and
+    decoration above them }
+  FUNCTION Key(X : Word) : Word;
+  VAR K : Word;
   BEGIN
-    K := Att^[X] AND $3F;
-    if (Cls = 1) or (Cls = 2) then K := K AND NOT A_BOLD;
+    K := Att^[X] AND $30;
+    if (Cls = 1) or (Cls = 2) or (Fmt AND F_KIND in [F_H4..F_H6]) then
+      K := K AND NOT A_BOLD;
+    if MdSty[Att^[X] AND 15] <> ST_FREE then
+      K := K OR (Word(MdSty[Att^[X] AND 15]) SHL 8);
     Key := K;
   END;
 
   PROCEDURE Esc(C : Char; AtStart, IsDot : Boolean);
   BEGIN
-    if (C in ['\', '`', '*', '_', '[', ']', '<', '>', '&']) or IsDot or
-       (AtStart and (C in ['#', '-', '+', '='])) then Ch('\');
-    Ch(C);
+    if C = CH_TAB then Str('&#9;')
+    else
+    begin
+      if (C in ['\', '`', '*', '_', '[', ']', '<', '>', '&', '~', '|']) or
+         IsDot or (AtStart and (C in ['#', '-', '+', '='])) then Ch('\');
+      Ch(C);
+    end;
   END;
 
   PROCEDURE Marks(K : Byte);
@@ -247,15 +486,59 @@ VAR
     else if K AND A_ITAL <> 0 then Str('*');
   END;
 
+  { a paragraph's format code: list marker, quote, heading level }
+  PROCEDURE Prefix;
+  VAR
+    L, I : Integer;
+    S : STRING[12];
+  BEGIN
+    L := 0;
+    if Fmt AND F_LVL <> 0 then L := 1;
+    case Fmt AND F_KIND of
+      F_BULLET, F_NUM:
+        begin
+          if L = 1 then
+          begin
+            for I := 1 to NumW0 do Ch(' ');
+          end
+          else
+            NumCnt[1] := 0;
+          if Fmt AND F_KIND = F_NUM then
+          begin
+            Inc(NumCnt[L]);
+            Str(IntStr(NumCnt[L]) + '. ');
+            if L = 0 then NumW0 := Length(IntStr(NumCnt[L])) + 2;
+          end
+          else
+          begin
+            NumCnt[L] := 0;
+            Str('- ');
+            if L = 0 then NumW0 := 2;
+          end;
+        end;
+      F_QUOTE:
+        if L = 1 then Str('> > ') else Str('> ');
+      F_TABLE: Str('| ');
+      F_H3..F_H6:
+        begin
+          S := '###';
+          for I := F_H3 + 1 to Fmt AND F_KIND do S := S + '#';
+          Str(S + ' ');
+        end;
+    end;
+  END;
+
   PROCEDURE Para(P, Q : Word);
   VAR
     X, E, S0, S1, Y, Dot : Word;
-    K : Byte;
+    K : Word;
     Start, Mono : Boolean;
   BEGIN
     Mono := Cls = 3;
-    if Cls = 1 then Str('# ') else if Cls = 2 then Str('## ');
-    if (P = Q) and (Cls = 0) then Str('&nbsp;');
+    Prefix;
+    if Fmt AND F_KIND in [F_H3..F_H6] then
+    else if Cls = 1 then Str('# ') else if Cls = 2 then Str('## ');
+    if (P = Q) and ((Cls = 0) or (Fmt <> 0)) then Str('&nbsp;');
     Dot := $FFFF;
     X := P;
     while (X < Q) and (Txt^[X] >= '0') and (Txt^[X] <= '9') do Inc(X);
@@ -271,11 +554,18 @@ VAR
         Start := False;
         Inc(X);
       end
+      else if (Txt^[X] = CH_TAB) and (Fmt AND F_KIND = F_TABLE) then
+      begin
+        Str(' | ');
+        Start := True;
+        Inc(X);
+      end
       else
       begin
         K := Key(X);
         E := X;
-        while (E < Q) and (Txt^[E] <> CH_IMG) and (Key(E) = K) do Inc(E);
+        while (E < Q) and (Txt^[E] <> CH_IMG) and (Key(E) = K) and
+              not ((Txt^[E] = CH_TAB) and (Fmt AND F_KIND = F_TABLE)) do Inc(E);
         { spaces at the ends of a run go outside its marks }
         S0 := X;
         while (S0 < E) and (Txt^[S0] = ' ') do
@@ -287,27 +577,43 @@ VAR
         while (S1 > S0) and (Txt^[S1 - 1] = ' ') do Dec(S1);
         if S0 < S1 then
         begin
-          if K AND 15 <> 0 then
-            Str('<span style="color:' + ColHex(K AND 15) + '">');
-          Marks(K);
+          if (K SHR 8) AND 15 <> 0 then
+            Str('<span style="color:' + ColHex((K SHR 8) AND 15) + '">');
+          if K AND (ST_U SHL 8) <> 0 then Str('<u>');
+          if K AND (ST_S SHL 8) <> 0 then Str('~~');
+          Marks(Lo(K));
           if Mono then Ch('`');
           for Y := S0 to S1 - 1 do
             if Mono then Ch(Txt^[Y])
             else Esc(Txt^[Y], Start and (Y = S0) and (K = 0), Y = Dot);
           if Mono then Ch('`');
-          Marks(K);
-          if K AND 15 <> 0 then Str('</span>');
+          Marks(Lo(K));
+          if K AND (ST_S SHL 8) <> 0 then Str('~~');
+          if K AND (ST_U SHL 8) <> 0 then Str('</u>');
+          if (K SHR 8) AND 15 <> 0 then Str('</span>');
           Start := False;
           for Y := S1 to E - 1 do Ch(' ');
         end;
         X := E;
       end;
     end;
+    if Fmt AND F_KIND = F_TABLE then Str(' |');
     NL;
   END;
 
 BEGIN
-  BN := 0;  InFence := False;  NeedBlank := False;
+  if First then
+  begin
+    BN := 0;  InFence := False;  NeedBlank := False;
+    NumCnt[0] := 0;  NumCnt[1] := 0;  NumW0 := 2;
+    PrevItem := False;  PrevFmt := 0;  TabRows := 0;
+    S := Settings;
+    if S <> '' then
+    begin
+      Str('<!-- cegwrite: ' + S + ' -->');  NL;
+      NeedBlank := True;
+    end;
+  end;
   P := 0;  Last := False;
   while not Last do
   begin
@@ -316,10 +622,21 @@ BEGIN
     Last := Q >= TLen;
     if not (Last and (P = Q)) then
     begin
-      Cls := ParaCls(P, Q);
-      Plain := (Cls = 3) and PlainRange(P, Q);
+      Fmt := 0;  P1 := P;
+      if (P < Q) and (Txt^[P] = CH_FMT) then
+      begin
+        Fmt := Att^[P];  P1 := P + 1;
+      end;
+      { numbering runs on over items and their deeper items only }
+      if not (Fmt AND F_KIND in [F_BULLET, F_NUM]) then
+      begin
+        NumCnt[0] := 0;  NumCnt[1] := 0;
+      end;
+      Cls := ParaCls(P1, Q);
+      Plain := (Cls = 3) and (Fmt = 0) and PlainRange(P, Q);
       if Plain then
       begin
+        PrevItem := False;
         if not InFence then
         begin
           if NeedBlank then NL;
@@ -341,23 +658,64 @@ BEGIN
           Str('```');  NL;
           InFence := False;
           NeedBlank := True;
+          PrevItem := False;
         end;
-        if NeedBlank then NL;
-        Para(P, Q);
+        { a list is tight: no blank line between its items; a table
+          has none between its rows }
+        if (Fmt AND F_KIND = F_TABLE) and (TabRows > 0) then
+        else if NeedBlank and not (PrevItem and
+             (Fmt AND F_KIND in [F_BULLET, F_NUM]) and
+             ((Fmt AND F_LVL <> 0) or (PrevFmt AND F_LVL <> 0) or
+              (Fmt AND F_KIND = PrevFmt AND F_KIND))) then NL;
+        PrevItem := Fmt AND F_KIND in [F_BULLET, F_NUM];
+        if PrevItem and (Fmt AND F_LVL = 0) then PrevFmt := Fmt
+        else if not PrevItem then PrevFmt := 0;
+        if Fmt AND F_KIND = F_RULE then
+        begin
+          Str('---');  NL;
+          if P1 < Q then
+          begin
+            NL;  Fmt := 0;
+            Para(P1, Q);
+          end;
+        end
+        else
+          Para(P1, Q);
+        if Fmt AND F_KIND = F_TABLE then
+        begin
+          if TabRows = 0 then
+          begin
+            { GFM: the first row is the header, then its underline }
+            Str('|');
+            for X := P1 to Q do
+              if (X = Q) or (Txt^[X] = CH_TAB) then Str(' --- |');
+            NL;
+          end;
+          Inc(TabRows);
+        end
+        else
+          TabRows := 0;
         NeedBlank := True;
       end;
     end;
     P := Q + 1;
   end;
-  if InFence then
+  if Final and InFence then
   begin
     Str('```');  NL;
   end;
   Flush;
 END;
 
+PROCEDURE MdWriteDoc(VAR F : FILE; Txt : PMdText; Att : PMdAttr;
+                     TLen : Word; ImgName : TMdImgName);
+BEGIN
+  MdWritePart(F, Txt, Att, TLen, ImgName, True, True);
+END;
+
 { ---- reading ---- }
 VAR
+  MdHeadBold : Boolean;            { a heading 4..6: its text is bold }
   Txt : PMdText;                   { the document being read }
   Att : PMdAttr;
   TLen, MAX_TEXT : Word;
@@ -368,7 +726,7 @@ VAR
 PROCEDURE MdInline(B : PMdText; N : Word; VAR Cls : Integer);
 VAR
   I, J, K, T0, LinkB, LinkE, R : Word;
-  Bold, Ital, Can0, Can1, HasLink, Cl : Boolean;
+  Bold, Ital, Can0, Can1, HasLink, Cl, Und, Stk : Boolean;
   Col : ARRAY[0..7] OF Byte;
   CN, Code, Vis, S, V : Integer;
   C, Pv, Nx : Char;
@@ -376,15 +734,23 @@ VAR
   U : Word;
 
   PROCEDURE Put(Ch : Char; IsCode : Boolean);
-  VAR A : Byte;
+  VAR
+    A, D : Byte;
+    Sl : Integer;
   BEGIN
     if TLen >= MAX_TEXT - 1 then
     begin
       MdFull := True;
       Exit;
     end;
-    A := (Cls SHL 6) OR Col[CN];
-    if Bold or (Cls = 1) or (Cls = 2) then A := A OR A_BOLD;
+    D := 0;
+    if Und then D := ST_U;
+    if Stk then D := D OR ST_S;
+    Sl := MdSlot(Col[CN], D);
+    if Sl < 0 then Sl := MdSlot(Col[CN], 0);
+    if Sl < 0 then Sl := 0;
+    A := (Cls SHL 6) OR Sl;
+    if Bold or MdHeadBold or (Cls = 1) or (Cls = 2) then A := A OR A_BOLD;
     if Ital then A := A OR A_ITAL;
     Txt^[TLen] := Ch;  Att^[TLen] := A;  Inc(TLen);
     if IsCode then Inc(Code) else if Ch <> ' ' then Inc(Vis);
@@ -416,6 +782,7 @@ VAR
 BEGIN
   T0 := TLen;
   Bold := False;  Ital := False;  HasLink := False;
+  Und := False;  Stk := False;
   Col[0] := 0;  CN := 0;  Code := 0;  Vis := 0;
   LinkB := 0;  LinkE := 0;
   I := 0;
@@ -451,6 +818,11 @@ BEGIN
         Put(C, False);
         Inc(I);
       end;
+    end
+    else if (C = '~') and (I + 1 < N) and (B^[I + 1] = '~') then
+    begin
+      Stk := not Stk;              { ~~strikethrough~~ }
+      I := I + 2;
     end
     else if (C = '*') or (C = '_') then
     begin
@@ -519,7 +891,9 @@ BEGIN
             Col[CN] := S;
           end;
         end
-        else if Copy(Nm, 1, 2) = 'BR' then Put(' ', False);
+        else if Copy(Nm, 1, 2) = 'BR' then Put(' ', False)
+        else if (Nm = 'U') or (Nm = 'INS') then Und := not Cl
+        else if (Nm = 'S') or (Nm = 'DEL') or (Nm = 'STRIKE') then Stk := not Cl;
         I := K + 1;
       end
       else
@@ -543,8 +917,10 @@ BEGIN
       else if (Length(Nm) > 1) and (Nm[1] = '#') then
       begin
         Val(Copy(Nm, 2, 5), V, S);
-        if (S = 0) and (V >= 32) and (V <= 126) then Put(Chr(V), False)
+        if (S = 0) and (V >= 32) and (V <= 255) and (GlyOf[Chr(V)] <> 255) then
+          Put(Chr(V), False)
         else if (S = 0) and (V = 160) then Put(' ', False)
+        else if (S = 0) and (V = 9) then Put(CH_TAB, False)
         else Put('?', False);
       end
       else
@@ -623,6 +999,9 @@ BEGIN
         I := I + 4
       else
         Inc(I);
+      if (U >= $A1) and (U <= $FF) and (GlyOf[Chr(U)] <> 255) then
+        Put(Chr(U), False)               { a Latin-1 letter with a glyph }
+      else
       case U of
         $A0: Put(' ', False);
         $C4: PutS('Ae');
@@ -644,6 +1023,11 @@ BEGIN
     else if C = #9 then
     begin
       Put(' ', False);
+      Inc(I);
+    end
+    else if C = #11 then
+    begin
+      Put(CH_TAB, False);          { a table's cell border }
       Inc(I);
     end
     else
@@ -670,9 +1054,10 @@ PROCEDURE MdReadDoc(VAR F : FILE; T : PMdText; A : PMdAttr;
 VAR
   B, PB : PMdText;
   Size : LongInt;
-  Got, I, L0, L1, PN, PMax : Word;
+  Got, I, L0, L1, PN, PMax, BMax, Have : Word;
   PCls : Integer;
-  InFence : Boolean;
+  PFmt : Byte;                     { the paragraph's format code, or 0 }
+  InFence, Eof0, Done : Boolean;
 
   PROCEDURE PAdd(C : Char);
   BEGIN
@@ -680,7 +1065,8 @@ VAR
     begin
       PB^[PN] := C;
       Inc(PN);
-    end;
+    end
+    else MdFull := True;           { a paragraph longer than PB }
   END;
 
   PROCEDURE EndPara(Cls : Integer);
@@ -692,20 +1078,30 @@ VAR
       Exit;
     end;
     A := Cls SHL 6;
-    if (Cls = 1) or (Cls = 2) then A := A OR A_BOLD;
+    if (Cls = 1) or (Cls = 2) or MdHeadBold then A := A OR A_BOLD;
     Txt^[TLen] := CH_PARA;  Att^[TLen] := A;  Inc(TLen);
+    if (MdSpillAt > 0) and (TLen > MdSpillAt) then MdSpill(TLen);
   END;
 
   PROCEDURE FlushPara(Force : Boolean);
   VAR Cls : Integer;
   BEGIN
-    if (PN = 0) and not Force then Exit;
+    if (PN = 0) and not Force and (PFmt = 0) then Exit;
     if (PN = 6) and (PB^[0] = '&') and (UpCase(PB^[1]) = 'N') and
        (PB^[5] = ';') then PN := 0;
     Cls := PCls;
+    MdHeadBold := PFmt AND F_KIND in [F_H4..F_H6];
+    if PFmt <> 0 then
+      if TLen < MAX_TEXT - 1 then
+      begin
+        Txt^[TLen] := CH_FMT;  Att^[TLen] := PFmt;  Inc(TLen);
+      end
+      else
+        MdFull := True;
     if PN > 0 then MdInline(PB, PN, Cls);
     EndPara(Cls);
-    PN := 0;  PCls := 0;
+    MdHeadBold := False;
+    PN := 0;  PCls := 0;  PFmt := 0;
   END;
 
   FUNCTION IsFence(S, E : Word) : Boolean;
@@ -752,6 +1148,8 @@ VAR
   VAR
     S, X, H, E : Word;
     C : Char;
+    QL : Integer;
+    Cm : STRING;
   BEGIN
     if InFence then
     begin
@@ -762,8 +1160,20 @@ VAR
         while X < L1 do
         begin
           C := B^[X];
+          if (C >= #$C2) and (C <= #$C3) and (X + 1 < L1) then
+          begin
+            { UTF-8 for a Latin-1 letter }
+            C := Chr(((Ord(C) AND 3) SHL 6) OR (Ord(B^[X + 1]) AND $3F));
+            Inc(X);
+          end
+          else if C >= #128 then
+          begin
+            while (X + 1 < L1) and (B^[X + 1] >= #$80) and (B^[X + 1] < #$C0) do
+              Inc(X);
+            C := '?';
+          end;
           if C = #9 then C := ' '
-          else if (C < ' ') or (C > '~') then C := '?';
+          else if GlyOf[C] = 255 then C := '?';
           if TLen < MAX_TEXT - 1 then
           begin
             Txt^[TLen] := C;  Att^[TLen] := $C0;  Inc(TLen);
@@ -777,7 +1187,57 @@ VAR
     end;
     S := L0;
     while (S < L1) and (B^[S] = ' ') do Inc(S);
-    if S >= L1 then FlushPara(False)
+    if (PN = 0) and (L1 - S >= 4) and (B^[S] = '<') and (B^[S + 1] = '!') and
+       (B^[S + 2] = '-') and (B^[S + 3] = '-') then
+    begin
+      { a comment line: ours holds the page settings }
+      Cm := '';
+      X := S;
+      while (X < L1) and (Length(Cm) < 255) do
+      begin
+        Cm := Cm + B^[X];
+        Inc(X);
+      end;
+      ReadSettings(Cm);
+    end
+    else if S >= L1 then FlushPara(False)
+    else if B^[S] = '|' then
+    begin
+      { a table row: its cells joined by tabs; |---|---| under the
+        header is left out }
+      FlushPara(False);
+      X := S;
+      while (X < L1) and (B^[X] in ['|', '-', ':', ' ']) do Inc(X);
+      if X < L1 then
+      begin
+        PFmt := F_TABLE;
+        X := S + 1;
+        E := L1;
+        while (E > X) and (B^[E - 1] = ' ') do Dec(E);
+        if (E > X) and (B^[E - 1] = '|') and not
+           ((E - 2 >= X) and (B^[E - 2] = '\')) then Dec(E);
+        while X < E do
+        begin
+          while (X < E) and (B^[X] = ' ') do Inc(X);
+          H := X;
+          while (H < E) and not ((B^[H] = '|') and (B^[H - 1] <> '\')) do Inc(H);
+          QL := H;
+          while (QL > X) and (B^[QL - 1] = ' ') do Dec(QL);
+          while X < QL do
+          begin
+            PAdd(B^[X]);
+            Inc(X);
+          end;
+          X := H;
+          if X < E then
+          begin
+            PAdd(#11);                 { MdInline makes it a tab }
+            Inc(X);
+          end;
+        end;
+        FlushPara(True);
+      end;
+    end
     else if IsFence(S, L1) then
     begin
       FlushPara(False);
@@ -791,7 +1251,11 @@ VAR
       H := 0;
       while (S + H < L1) and (B^[S + H] = '#') do Inc(H);
       FlushPara(False);
-      if H = 1 then PCls := 1 else PCls := 2;
+      if H = 1 then PCls := 1
+      else if H <= 3 then PCls := 2
+      else PCls := 0;
+      if H > 6 then H := 6;
+      if H >= 3 then PFmt := F_H3 + H - 3;
       X := S + H;
       while (X < L1) and (B^[X] = ' ') do Inc(X);
       E := L1;
@@ -815,21 +1279,51 @@ VAR
     end
     else if (PN = 0) and (AllOf(S, L1, '-', 3) or AllOf(S, L1, '*', 3) or
                           AllOf(S, L1, '_', 3)) then
-      FlushPara(True)                { a rule: an empty paragraph }
+    begin
+      PFmt := F_RULE;                { a rule }
+      FlushPara(True);
+    end
     else
     begin
-      if B^[S] = '>' then
+      QL := 0;
+      while (S < L1) and (B^[S] = '>') and (QL < 2) do
       begin
-        Inc(S);
+        Inc(S);  Inc(QL);
         if (S < L1) and (B^[S] = ' ') then Inc(S);
       end;
-      if IsItem(S, L1) then FlushPara(False);
-      if PN > 0 then PAdd(' ');
-      X := S;
-      while X < L1 do
+      if (QL > 0) and (S >= L1) then
+        FlushPara(False)             { an empty quote line ends one }
+      else
       begin
-        PAdd(B^[X]);
-        Inc(X);
+        if IsItem(S, L1) then
+        begin
+          FlushPara(False);
+          H := S - L0;                 { its indent }
+          if B^[S] in ['-', '*', '+'] then
+          begin
+            PFmt := F_BULLET;  S := S + 2;
+          end
+          else
+          begin
+            PFmt := F_NUM;
+            while B^[S] in ['0'..'9'] do Inc(S);
+            S := S + 2;
+          end;
+          if H >= 2 then PFmt := PFmt OR F_LVL;    { indented }
+          while (S < L1) and (B^[S] = ' ') do Inc(S);
+        end
+        else if (QL > 0) and (PN = 0) then
+        begin
+          PFmt := F_QUOTE;
+          if QL > 1 then PFmt := PFmt OR F_LVL;
+        end;
+        if PN > 0 then PAdd(' ');
+        X := S;
+        while X < L1 do
+        begin
+          PAdd(B^[X]);
+          Inc(X);
+        end;
       end;
     end;
   END;
@@ -838,39 +1332,74 @@ BEGIN
   Txt := T;  Att := A;  TLen := Len;  MAX_TEXT := MaxLen;  LoadImg := ImgLoad;
   MdMissing := 0;  MdFull := False;  MdNoMem := False;
   Size := FileSize(F);
-  if Size > 65000 then
-  begin
-    Size := 65000;
-    MdFull := True;
-  end;
-  { a paragraph is never longer than the file: keep the heap for the
-    images that load while reading }
+  { the file is read in pieces of BMax bytes; a paragraph is never
+    longer than the file: keep the heap for the images that load
+    while reading }
+  BMax := MD_BUF;
+  if Size + 16 < BMax then BMax := Word(Size) + 16;
   PMax := MD_PARA;
   if Size + 16 < PMax then PMax := Word(Size) + 16;
-  if HeapFree < 2 * Size + 4096 then
+  { short of heap (a 386 with drivers loaded): smaller pieces, and a
+    paragraph buffer as large as what is left allows }
+  if HeapFree < LongInt(BMax) + PMax + 4096 then
   begin
-    MdNoMem := True;
-    Exit;
+    if BMax > 4096 then BMax := 4096;
+    if HeapFree < LongInt(BMax) + 4096 + 4096 then
+    begin
+      MdNoMem := True;
+      Exit;
+    end;
   end;
-  GetMem(B, Word(Size) + 1);
+  GetMem(B, BMax);
+  if HeapFree - 4096 < PMax then PMax := Word(HeapFree - 4096);
   GetMem(PB, PMax);
-  BlockRead(F, B^, Word(Size), Got);
-  PN := 0;  PCls := 0;  InFence := False;
-  I := 0;
-  while I < Got do
-  begin
-    L0 := I;
-    while (I < Got) and (B^[I] <> #10) do Inc(I);
-    L1 := I;
-    if (L1 > L0) and (B^[L1 - 1] = #13) then Dec(L1);
-    if I < Got then Inc(I);
-    DoLine(L0, L1);
-  end;
+  PN := 0;  PCls := 0;  PFmt := 0;  InFence := False;  MdHeadBold := False;
+  for I := 1 to 15 do MdSty[I] := ST_FREE;
+  MdSty[0] := 0;
+  MdJustify := False;  MdHyph := False;  MdGrey := False;  MdNumPos := 0;  MdPaper := 0;  MdHeader := '';
+  for I := 0 to 3 do MdMargin[I] := MD_MARGIN0[I];
+  MdTabs := 127;
+  Have := 0;  Eof0 := False;
+  repeat
+    if not Eof0 then
+    begin
+      BlockRead(F, B^[Have], BMax - Have, Got);
+      if Got < BMax - Have then Eof0 := True;
+      if MdProgOn then MdProgress(FilePos(F), Size);
+      Have := Have + Got;
+    end;
+    I := 0;
+    Done := False;
+    while not Done do
+    begin
+      L0 := I;
+      while (I < Have) and (B^[I] <> #10) do Inc(I);
+      if (I < Have) or Eof0 or (L0 = 0) then
+      begin
+        { a whole line (or the last one, or one longer than B) }
+        L1 := I;
+        if (L1 > L0) and (B^[L1 - 1] = #13) then Dec(L1);
+        if I < Have then Inc(I);
+        if (L1 > L0) or (I > L0) then DoLine(L0, L1);
+        Done := I >= Have;
+      end
+      else
+      begin
+        I := L0;  Done := True;    { an unfinished line: read more }
+      end;
+    end;
+    { the unfinished line to the front }
+    if I < Have then Move(B^[I], B^[0], Have - I);
+    Have := Have - I;
+  until Eof0 and (Have = 0);
   FlushPara(False);
   FreeMem(PB, PMax);
-  FreeMem(B, Word(Size) + 1);
+  FreeMem(B, BMax);
   Len := TLen;
 END;
 
 
+BEGIN
+  MdSpillAt := 0;  MdProgOn := False;
+  MdStyReset;
 END.

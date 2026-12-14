@@ -26,13 +26,14 @@ Coverage is stored as 0..32 per pixel: 32 = full, which is exactly the
 number of CEG Mode D blend steps.
 
 File layout, little endian:
-  'CGF1', nsets (u16)
+  'CGF1' ('CGF2' in wp mode, with the 32 extra glyphs), nsets (u16)
   nsets x 20-byte set headers:
     face (u8), ppem (u8), variant (u8), 0 (u8),
     ascender, descender, height (i16, pixels), 0 (u16),
     offset (u32, from file start), size (u32)
   set data (each < 65520 bytes, one TP heap block):
-    95 glyph records (ASCII 32..126), 8 bytes each:
+    95 glyph records (ASCII 32..126), 8 bytes each (wp: then 32 more,
+      for the Latin-1 letters in EXTRA, in that order):
       bitmap offset in set (u16), width (u8), height (u8),
       left (i8), top (i8), advance in 1/64 pixel (u16)
     bitmaps, row by row, one byte (0..32) per pixel
@@ -51,6 +52,8 @@ from fontTools.ttLib import TTFont  # noqa: E402
 
 DJ = "/usr/share/fonts/truetype/dejavu/"
 WP = len(sys.argv) > 1 and sys.argv[1] == "wp"
+# the Latin-1 letters after ASCII (CEGPRN.PAS has the same list)
+EXTRA = "ÄÖÜäöüßéèêëàâçîïôûùñÉÀáíóúÇ§°£«»"
 if WP:
     DST = "CEGWRITE.FNT"
     FONTS = [DJ + f for f in (
@@ -100,7 +103,8 @@ def render_set(path, ppem, variant):
     flags |= freetype.FT_LOAD_TARGET_NORMAL if grey else freetype.FT_LOAD_TARGET_MONO
 
     recs, bitmaps = [], bytearray()
-    for code in range(32, 127):
+    codes = list(range(32, 127)) + ([ord(c) for c in EXTRA] if WP else [])
+    for code in codes:
         face.load_char(chr(code), flags)
         gs = face.glyph
         bm = gs.bitmap
@@ -121,7 +125,7 @@ def render_set(path, ppem, variant):
         recs.append((len(bitmaps), w, h, gs.bitmap_left, gs.bitmap_top, adv64))
         bitmaps += cov
     m = face.size
-    base = 95 * 8
+    base = len(codes) * 8
     data = bytearray()
     for ofs, w, h, left, top, adv in recs:
         data += struct.pack("<HBBbbH", base + ofs, w, h, left, top, adv)
@@ -140,7 +144,7 @@ def main():
             for v in VARIANTS:
                 asc, desc, hgt, data = render_set(path, ppem, v)
                 sets.append((fi, ppem, v, asc, desc, hgt, data))
-    out = bytearray(b"CGF1" + struct.pack("<H", len(sets)))
+    out = bytearray((b"CGF2" if WP else b"CGF1") + struct.pack("<H", len(sets)))
     ofs = len(out) + 20 * len(sets)
     for fi, ppem, v, asc, desc, hgt, data in sets:
         out += struct.pack("<BBBBhhhHII", fi, ppem, v, 0, asc, desc, hgt, 0,

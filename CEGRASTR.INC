@@ -52,6 +52,10 @@
   window and its 640 bytes never reach the window's end.
 ===================================================================}
 
+{ CEG_INTF: only the declarations and the headings (a unit's
+  interface, see CEGVID.PAS); CEG_IMPL: only the code (its
+  implementation); neither: everything, as a plain include }
+{$IFNDEF CEG_IMPL}
 { ---------------------------------------------------------------
   Screen constants: 320x200 mode 13h, or 640x480 mode $5F
   --------------------------------------------------------------- }
@@ -141,6 +145,34 @@ VAR
   CegErrSol   : Double;                   { same sum for plain solids }
   {$ENDIF}
 
+{$ENDIF}
+{$IFDEF CEG_INTF}
+PROCEDURE CegRastInit;
+PROCEDURE CegSetStop(E : Integer);
+PROCEDURE CegBuildStops;
+PROCEDURE CegSetPal8(I, R, G, B : Byte);
+PROCEDURE CegSetGamma(Mode : Integer);
+PROCEDURE CegStopColor(Pos : TFloat; VAR R, G, B : Byte);
+PROCEDURE CegLoadRampPalette;
+{$IFDEF HARDWARE}
+FUNCTION CegVramOfs(L : LongInt) : Word;
+{$ENDIF}
+{$IFDEF FRONTLINUX}
+PROCEDURE CegSimRow(VAR Row : TCegRow; VAR OR_, OG, OB : TCegRow);
+{$ENDIF}
+PROCEDURE CegPutRow(Y : Integer; VAR Row : TCegRow);
+PROCEDURE CegPutSpan(Y : Integer; VAR Row : TCegRow; X0, X1 : Integer);
+FUNCTION CegIsCode(V : Byte) : Boolean;
+FUNCTION CegCeil(V : TFloat) : Integer;
+PROCEDURE CegEncodeRange(VAR Pos : TPosRow; VAR Row : TCegRow; X0, X1 : Integer);
+PROCEDURE CegEncodeRowTo(VAR Pos : TPosRow; VAR Row : TCegRow);
+PROCEDURE CegEncodeRow(PY : Integer; VAR Pos : TPosRow);
+PROCEDURE CegDumpStart(Name : STRING);
+PROCEDURE CegDumpStop;
+{$IFDEF FRONTLINUX}
+PROCEDURE CegErrReport(Name : STRING);
+{$ENDIF}
+{$ELSE}
 { ---------------------------------------------------------------
   Setup
   --------------------------------------------------------------- }
@@ -571,4 +603,5 @@ BEGIN
             '; nearest-entry solids without CEG: ',
             CegErrSol / CegErrN : 0 : 2);
 END;
+{$ENDIF}
 {$ENDIF}

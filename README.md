@@ -236,11 +236,16 @@ without any surviving copy of the original Panacea DLD to reference.
 | `HELIT.PAS` | Helicopter sprite over the hardware-scrolled CEG landscape (heli-rescue groundwork) |
 | `CEGTX640.PAS` | Hinted anti-aliased text at 640×480×256: 16 colours, any pair per word, 32-step Mode D blends |
 | `CEGWRITE.PAS` | Word processor at 640×480: hinted anti-aliased text in 4 styles × bold/italic × 16 colours, greyscale images, assembly inner loops |
+| `CEGWBASE.PAS`, `CEGWDOC.PAS`, `CEGWDEF.INC` | CEGWRITE's screen, glyph sets and keys; its document, layout, pages and files (units: TP6 gives each unit a 64 KB code segment) |
+| `CEGVID.PAS` | CEGWRITE's video unit: the CEG mode, row encoder and VRAM access |
+| `CEGOVR.PAS` | CEGWRITE's overlays: CEGMD and CEGPRN loaded from `CEGWRITE.OVR` (unit, TP only) |
 | `CEGMD.PAS` | CEGWRITE's document format, a Markdown subset (unit) |
 | `CEGEMS.PAS` | LIM EMS for CEGWRITE: glyph sets and images in expanded memory (unit) |
-| `CEGPRN.PAS` | PCL 5 output for CEGWRITE: soft font download, dithered raster images, LPT1 / NetWare capture (unit) |
+| `CEGSTORE.PAS` | Two stacks in EMS 4.0 for the text before and after CEGWRITE's window (unit) |
+| `MKBIG.PY` | Writes a long Markdown test document for CEGWRITE (`BIG.MD`, 200 KB) |
+| `CEGPRN.PAS` | CEGWRITE's printing: PCL 5, PostScript and Epson 9-pin; soft fonts, dithered raster images, LPT1 / NetWare capture (unit) |
 | `MKPCL.PY` | Renders CEGWRITE's 300 dpi printer fonts (PCL soft fonts) into `CEGWRITE.PCF` |
-| `CEGSPELL.PAS` | Spelling for CEGWRITE from an OpenSpellGEOS dictionary (`.DCT`), read in place, leaves cached in EMS (unit) |
+| `CEGSPELL.PAS` | Spelling, hyphenation and thesaurus for CEGWRITE from OpenSpellGEOS files (`.DCT`, `.HYP`, `.THS`), read in place, leaves cached in EMS (unit) |
 | `SPTEST.PAS`, `SPTEST.PY` | Check CEGSPELL against a word list; the Python version reads the dictionary independently |
 | `CEGWRITE-IDEAS.md` | Ideas for CEGWRITE as a "what if, 1991" word processor |
 | `MKGLYPH.PY` | Pre-renders hinted grey glyphs with FreeType into `CEGGLYPH.FNT` (and `CEGWRITE.FNT` with `wp`) |
@@ -447,7 +452,8 @@ pixels above 25 MHz.
 **Text.** DejaVu Sans in four styles: normal 13 px, heading 1 24 px, heading 2
 17 px, and Sans Mono 13 px. Each style comes in regular, bold, italic and bold
 italic, and in all 16 VGA colours. `python3 MKGLYPH.PY wp` pre-renders the 20
-glyph sets (194 KB) into `CEGWRITE.FNT`, hinted as in CEGTX640. The editor
+glyph sets (271 KB) into `CEGWRITE.FNT`, hinted as in CEGTX640. Each set has
+ASCII and 32 Latin-1 letters: ÄÖÜäöüß, éèêëàâçîïôûùñ ÉÀ áíóú Ç, § ° £ « ». The editor
 loads a set when its style is first used. Encoding: one `[BG][FG] 223` set-up
 before each run, a `223` pad after it, coverage through the measured code
 curve. Text colour and background are kept per column, so a row splits into
@@ -463,6 +469,20 @@ file name, F1 for help, then a message or the keys that fit the situation
 On the right are the style being typed, line and column. The numbers have
 fixed fields, so nothing moves while typing. F1 shows the keys.
 
+More of WordPerfect 5.1 and Word 5: underline and strikethrough (Alt+U,
+Alt+K); bullet and numbered lists in two levels (Alt+L, Tab and Shift+Tab);
+quotes (Alt+Q); a rule (Alt+H); headings 3 to 6 (F7 again); tables as
+rows of tab columns (Alt+T); real tabs to stops on a ruler; full
+justification (Alt+J) with hyphenation (Shift+F8 Y); Reveal Codes (Alt+F3),
+the codes of the line under the cursor in a band below the text; undo and
+redo (Ctrl+Z, 200 steps); find and replace (Ctrl+F, G, R); a word count
+(Ctrl+W); a thesaurus (Alt+F1). The mouse (INT 33h) places the cursor,
+selects by dragging or with Shift+click, takes a word with a double click and
+scrolls past the edges; its pointer is drawn into each row as solid pixels,
+with the blend latches restored after it, so CEG decodes the rest of the row
+as before. Accented letters are typed as usual (code page 850 or 437) and
+kept as Latin-1.
+
 **Pages.** The page is A4 at 75 dpi: on screen the white sheet is 620 px
 wide, so one screen pixel is exactly 4 dots of a 300 dpi laser printer. The
 12.5 pt body text is 13 px on screen and 52 dots on paper. Margins are
@@ -471,24 +491,28 @@ bottom, which leaves 759 px for text on each page. Lines are never split.
 Pagination runs after each change, from the page that changed until a page
 starts where it did before. In the edit view a page break is a band of
 desk between the two sheets (8 px), as WordPerfect's draft view drew a
-dashed line, and the status bar shows the page (Pg).
+dashed line, and the status bar shows the page (Pg). Shift+F8, WordPerfect's format key,
+sets Letter paper, the margins in mm, a header line, page numbers (top or
+bottom) and the tab stops; the whole document is laid out again.
 
 **Print preview.** Shift+F7 (WordPerfect's print key) shows two A4 pages
 side by side at half size. Each page is rendered row by row at screen size,
 with black text from the same glyphs, and reduced 2:1 in linear light into
 the grey ramp, so it needs no CEG encoding at all. Images are decoded from
 their encoded rows. PgUp and PgDn turn the pages, P prints to LPT1, F prints
-to a file, Esc returns.
+to a file (a name ending `.PS` gives PostScript, `.ESC` the 9-pin), Esc
+returns.
 
 **Printing.** Output is PCL 5 for the HP LaserJet. The test page printed correctly on
 a LaserJet 5MP behind a NetWare capture, with the left margin at the
 expected 18 mm. `MKPCL.PY` renders DejaVu with FreeType at four times the screen
 size, black and white and hinted, as PCL bitmap soft fonts (`CEGWRITE.PCF`,
-16 sets, 383 KB). A job downloads only the sets the document uses. Before
+16 sets, 535 KB, 8-bit with symbol set 0N, ISO Latin-1). A job downloads only the sets the document uses. Before
 each glyph is sent, its delta X is set to the screen advance (1/64 px =
 1/4 quarter dot), so the printer spaces every word exactly as the screen
 does, and each word is placed at its screen position. Lines break and end
-as on screen. Coloured text prints black, as in WordPerfect. Images are sent as
+as on screen. Coloured text prints black, as in WordPerfect, or (Shift+F8 G)
+as grey halftones from each colour's luminance: 90, 70, 45 or 30 %. Images are sent as
 150 dpi raster graphics: each screen pixel becomes 2×2 dots, error diffused
 (Floyd–Steinberg, serpentine) in linear light. The job starts with PJL
 `ENTER LANGUAGE=PCL`, sets A4 portrait, no top margin and no perforation
@@ -497,6 +521,21 @@ so a NetWare `CAPTURE` of LPT1 sees the job. At the end the NetWare shell is
 asked to flush the capture (INT 21h AH=DFh), so the job is queued at once
 rather than at the capture timeout; without NetWare, DOS ignores that call.
 F in the preview writes the same bytes to a file, for `COPY /B DOC.PCL LPT1`.
+
+**PostScript** (`PS` on the command line, or a file name ending `.PS`): the
+same job for the 5MP's PostScript side, entered by PJL. The same 300 dpi
+glyphs become Type 3 fonts, one `imagemask` per glyph with the screen
+advance as its width, so lines break and space as in PCL; images are
+`imagemask` rows of the same dither; rules are `rectfill`. Ghostscript
+renders the pages identical to the PCL ones.
+
+**Epson 9-pin** (`9`, `9H`, `9D`, or a name ending `.ESC`), for the Seikosha
+SP-1900: the page is drawn into a band of 8 × passes rows and sent as
+`ESC *` bit images, 120 dpi across (240 with `9H`, the even and odd columns in
+separate passes) and 216 down, three interleaved passes moved by `ESC J`
+(`9D`: one pass, 72 dpi). Glyphs come from the same 300 dpi fonts, point
+sampled; the ones used most stay in the heap. Images and grey text are
+ordered-dithered.
 
 **Spelling.** As in 1st Word Plus, a word that is not in the dictionary
 beeps the moment it is finished (by a space, punctuation or Enter), and the
@@ -510,6 +549,21 @@ and on. As in Word, words in capitals (EMS, NASA), words with digits
 (386DX), parts of file names and addresses (`CEGWRITE.PAS`) and mono text
 are not checked. A capitalised word matches a lower-case entry (The,
 THE), but "london" does not match London.
+
+**German and accents.** `S=DE_DE.DCT` checks German (127,540 words), with
+its `.HYP` and `.THS`. The dictionaries use the GEOS character set (Mac
+Roman, but for a few codes), so CEGSPELL converts at its edges, and its case
+tables know the accented capitals (ÄPFEL matches Äpfel). Suggestions also try
+ä ö ü ß for ae oe ue ss: Maedchen → Mädchen, Groesse → Größe, strasse →
+Straße.
+
+**Hyphenation** (Shift+F8 Y, saved as `hyphenate`) reads the `.HYP` file of
+the same name in the same way: a word of 5 to 40 letters that does not fit
+breaks at its last dictionary break that still fits with a hyphen. Justified
+lines spread their spaces up to the cut. The **thesaurus** (Alt+F1) shows
+the meanings of the word at the cursor from the `.THS` file, part of speech
+and label first, and its synonyms in three columns; Enter puts the chosen
+one in, with the word's capital.
 
 The dictionary is an OpenSpellGEOS `.DCT` file (OLX1 format, from the
 PC/GEOS spelling library): `EN_GB.DCT` holds 108,778 words in 790 sorted
@@ -528,7 +582,7 @@ neighbouring leaves. The dictionary is not in this repository:
 `make EN_GB.DCT` (or `EN_US.DCT`) takes it from an OpenSpellGEOS release
 (`OPENSPELL=../OpenSpellGEOS`); its word lists keep their own licences (see
 NOTICES.TXT there). `S=EN_US.DCT` picks another dictionary, and `S=` none.
-The text is ASCII, so other languages have to wait for accented letters.
+`make EN_GB.HYP EN_GB.THS` (and `DE_DE.*`) fetch the others.
 
 **Documents are Markdown.** F2 saves and F3 opens. A `.MD` name means
 Markdown, any other name means plain text, and old `.CGW` files still
@@ -542,6 +596,11 @@ open. The subset written:
 | Bold, italic, both | `**…**`, `*…*`, `***…***` |
 | Colour | `<span style="color:#a80000">…</span>` (the VGA palette value) |
 | Image | `![](SPHERES.PGM)` |
+| Underline, strikethrough | `<u>…</u>`, `~~…~~` |
+| Lists, quotes | `- `, `1. `, level 2 indented under the marker above; `> `, `> > ` |
+| Rule, table | `---`; GFM rows `\| a \| b \|` with the `\| --- \|` line |
+| Tab | `&#9;` |
+| Page settings | `<!-- cegwrite: justify; hyphenate; greys; numbers=bottom; margins=… -->` on the first line |
 | `\ ` `` ` `` `* _ [ ] < > &` | escaped with `\`, as are a leading `# - + =` and the `.` in a leading `1.` |
 
 Other Markdown files open as well. Setext headings (`===`, `---`) and
@@ -549,8 +608,10 @@ Other Markdown files open as well. Setext headings (`===`, `---`) and
 paragraphs with their markers. Links show their text. `__` and `_`
 mean bold and italic. Entities (`&amp;` `&lt;` `&gt;` `&quot;` `&nbsp;`
 `&#NN;`) are decoded. Colours may be any hex value or CSS name and are
-mapped to the nearest VGA colour. The fonts only have ASCII, so UTF-8
-dashes, quotes and ellipses become ASCII, and ä ö ü ß become ae oe ue ss.
+mapped to the nearest VGA colour. Files are UTF-8: the Latin-1 letters with
+glyphs are read and written as such; other dashes, quotes and ellipses
+become ASCII. Plain text files are in code page 850, as DOS editors write
+them.
 
 The script command `[RT]` saves the document as `RT.MD`, opens it again
 and compares every character, its style and the image names.
@@ -559,7 +620,7 @@ welcome page and checks three round trips (3 of 3 equal). The DOS and
 preview copies of the saved file are byte-identical.
 
 **Memory.** With an EMS driver (EMM386 or a memory board), all glyph
-sets get one EMS handle (192 KB) and are read into it when first used.
+sets get one EMS handle (271 KB) and are read into it when first used.
 No set crosses more than one page boundary. Physical pages 0–2 show a
 48 KB window of the sets, and any set inside the window is used without
 a call to the driver. The status bar's two sets and the body text come
@@ -575,6 +636,42 @@ image can be 512×400 and there are 8 image slots. Without EMS (or with
 images up to 64,000 pixels, shrunk by whole factors. Handles are freed
 at exit, even after a run-time error (`CEGEMS.PAS`). In DOSBox-X the
 free heap grows from 226 to 326 KB.
+
+Conventional memory is what limits the 386: with the NetWare shell, KEYB
+and DISPLAY loaded it leaves 578,400 bytes for programs, 43 KB less than
+DOSBox-X, so the DOS tests run after `Z:\DOS\LOADFIX -44`. CEGMD and CEGPRN
+are TP overlays (`CEGOVR.PAS`): they share a 16 KB buffer instead of 28 KB of
+code and come from `CEGWRITE.OVR` when called, which gives 8.6 KB of heap.
+Neither calls the other, so loading a document or printing reads its unit
+once. The overlays come from disk, not EMS: `OvrInitEMS` would map pages into
+the frame that CEGEMS keeps its own mappings in. When the heap is short the
+Markdown reader takes smaller buffers.
+
+**Long documents.** The heap holds a window of about 24,000 characters and
+2,200 lines. With an EMS 4.0 driver the text before and after the window
+lies in EMS as segments of whole paragraphs, up to 8 KB each, on two
+stacks, one before the window and one after it. This is how WordPerfect 5.1
+kept only part of a long document in memory. A segment keeps its text, its
+attributes and the heights of its lines. A segment before the window also
+keeps the page and row its first line starts on, so lines in the window
+know their page without the text before them being laid out again. As you
+scroll, type or jump, `WinBalance` keeps 80 lines on both sides of the
+view, the cursor and the selection. It moves segments in and out with the
+driver's move-memory call (function 57h), which leaves the page mapping
+alone (`CEGSTORE.PAS`). Each stack is a list of 64 KB handles, allocated
+as it grows and freed as it shrinks, and no copy crosses the end of a
+page. The first version grew one handle per stack with function 51h and
+let copies cross page ends; under the 386's EMM386 (MS-DOS 5) the long
+document came back scrambled, while DOSBox-X was fine. `EMSTEST.PAS`
+checks each of these EMS calls on its own. Ctrl+Home and Ctrl+End, F10, the print preview and
+printing walk the whole document. The preview and printing count the pages
+after the window from the stored heights. Loading spills to EMS as it reads,
+and saving writes the parts in order (`MdWritePart`). The `.CGW` format
+(CGW2) holds the whole document too. Ctrl+A on a long document applies
+bold, italic, underline, strikethrough, a colour or a paragraph style
+window by window, or deletes it all; cut and copy stay limited to the
+window. Without EMS 4.0, with `E`, or with `W`, the two stacks go to two
+swap files (`CEGWRITE.SW0`, `.SW1`) instead.
 
 **Greyscale images.** F4 inserts an 8-bit binary PGM. Palette entries 16–190
 hold a grey ramp, and `CegEncodeRange` (CEGRASTR) writes each image row once,
@@ -667,11 +764,53 @@ verdict and the suggestions for a word list. Its output on DOS, with EMS and
 without, is identical to that of the preview and of `SPTEST.PY`, which
 reads the dictionary in Python.
 
-**Command line:** `CEGWRITE [file] [K=script] [S=dictionary] [B] [R] [D] [E] [G0-G3]`. `B`
-prints the timings, the free heap and the EMS use (`CEGWRITE B > BENCH.TXT`);
-`E` leaves EMS alone. Build with `tpc /M CEGWRITE.PAS` (it compiles the units
-`CEGMD`, `CEGEMS`, `CEGPRN` and `CEGSPELL` too). Copy `CEGWRITE.FNT`,
-`CEGWRITE.PCF`, `SPHERES.PGM` and `EN_GB.DCT` next to `CEGWRITE.EXE`.
+The long-document test (`dos/BIG.KEY` with `dos/BIG.MD`, written by
+`make dos/BIG.MD` from `MKBIG.PY`, 29
+checks) opens a 200 KB document of 87 pages, about eight windows' worth.
+It pages and scrolls through it, types in the middle and at the end,
+jumps with Ctrl+Home and Ctrl+End, previews and prints all 87 pages,
+runs F10 and makes a Markdown round trip of the whole document. Opening
+and saving the unchanged file gives it back byte for byte. The dumps,
+the saved file and `DOC.PCL` are byte-identical between DOS (EMS 4.0 in
+DOSBox-X) and the preview build. The print file is also the same
+whichever part of the document is in the window.
+
+The accent test (`DE.MD`) types Latin-1 letters, saves Markdown and code
+page 850 text and prints PCL, PostScript and 9-pin; a German test opens a
+justified, hyphenated document with `S=DE_DE.DCT` and replaces a word from
+the thesaurus. All runs are byte-identical between the preview and DOS,
+the DOS runs under LOADFIX with the 386's memory.
+
+**All tests on the 386: `dos/TSTWRITE.BAT`.** It runs all 35 test scripts
+in one go, from the CEGWRITE directory. The scripts and documents are in
+`dos/TST/`; `make dos/BIG.MD dos/TST/BIG.PGM` writes the two generated
+inputs. The tests run inside `TST` and print to files only. The report
+`TST\TSTWRITE.TXT` starts with `MEM`, then has each run's checks, a
+`FC /B` of the two RF print jobs (must be equal), and a summary of every
+"x of y" line (x must equal y). The files it writes stay in `TST`, for
+comparing with the preview's references on Linux. `TSTWRITE P` (or `PS`,
+`9`, `9H`) runs no tests and prints the one-page `DE.MD` to LPT1, so a
+real printout costs one sheet. In DOSBox-X under the 386's memory, all
+35 runs pass and every written file is identical to the preview's.
+
+**Startup.** From the DOS prompt to the first page takes seconds on the
+386. A text-mode splash shows each loading step (fonts, document store,
+dictionary, mouse, video mode) with a bar. After the switch to 640x480,
+the screen shows the empty page, and the status bar shows what is being
+opened with a percentage, both for the document and for each image as it
+is encoded. In DOSBox-X at about 386 speed, encoding `SPHERES.PGM` for the
+welcome page takes most of the 4 s, and opening the 200 KB `BIG.MD` takes
+about 30 s. `T` prints each step's time at exit (`CEGWRITE T > TIME.TXT`).
+
+**Command line:** `CEGWRITE [file] [K=script] [S=dictionary] [PS] [9] [9H] [9D] [W] [E] [G0-G3] [T] [B] [R] [D]`.
+`PS` prints PostScript, `9`/`9H`/`9D` the Epson 9-pin at 120, 240 or draft;
+`W` puts a long document in swap files, `E` leaves EMS alone; `T` times the
+startup; `B` prints the
+timings, the free heap and the EMS use (`CEGWRITE B > BENCH.TXT`). Build with
+`tpc /M CEGWRITE.PAS`: it compiles the units and writes `CEGWRITE.OVR` next to
+`CEGWRITE.EXE`. Copy both with `CEGWRITE.FNT`, `CEGWRITE.PCF`, `SPHERES.PGM`
+and `EN_GB.DCT` (with `.HYP` and `.THS` if wanted). The font files carry the
+accented letters (`CGF2`, `CPF2`); older ones are refused.
 
 ### COPPER and WALKER — showcase scenes
 
