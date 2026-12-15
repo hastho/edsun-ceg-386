@@ -520,10 +520,14 @@ side by side at half size. Each page is rendered row by row at screen size,
 with black text from the same glyphs, and reduced 2:1 in linear light into
 the grey ramp, so it needs no CEG encoding at all. Images are decoded from
 their encoded rows. PgUp and PgDn turn the pages, P prints to LPT1, F prints
-to a file (a name ending `.PS` gives PostScript, `.ESC` the 9-pin), Esc
-returns.
+to a file (`DOC.PS`; a name ending `.PS` gives PostScript, `.PCL` PCL,
+`.ESC` the 9-pin, any other the command line's choice), Esc returns.
 
-**Printing.** Output is PCL 5 for the HP LaserJet. The test page printed correctly on
+**Printing.** Output is PostScript by default, or PCL 5 with `PCL` on the
+command line, both for the HP LaserJet. On the 5MP the PostScript prints
+look better: the printer makes its greys for coloured text and highlights
+with its own halftone at 600 dpi, where PCL's shading patterns are
+coarser. The PCL test page printed correctly on
 a LaserJet 5MP behind a NetWare capture, with the left margin at the
 expected 18 mm. `MKPCL.PY` renders DejaVu with FreeType at four times the screen
 size, black and white and hinted, as PCL bitmap soft fonts (`CEGWRITE.PCF`,
@@ -540,9 +544,10 @@ skip, and ends with a reset. On DOS, LPT1 is opened through DOS in raw mode,
 so a NetWare `CAPTURE` of LPT1 sees the job. At the end the NetWare shell is
 asked to flush the capture (INT 21h AH=DFh), so the job is queued at once
 rather than at the capture timeout; without NetWare, DOS ignores that call.
-F in the preview writes the same bytes to a file, for `COPY /B DOC.PCL LPT1`.
+F in the preview writes the same bytes to a file, for `COPY /B DOC.PCL LPT1`
+(with `PCL`; else `DOC.PS`).
 
-**PostScript** (`PS` on the command line, or a file name ending `.PS`): the
+**PostScript** (the default; `PS` on the command line, or a file name ending `.PS`): the
 same job for the 5MP's PostScript side, entered by PJL. The same 300 dpi
 glyphs become Type 3 fonts, one `imagemask` per glyph with the screen
 advance as its width, so lines break and space as in PCL; images are
@@ -840,9 +845,10 @@ redo, Reveal Codes, a round trip, PCL and PostScript. The tests run inside `TST`
 `TST\TSTWRITE.TXT` starts with `MEM`, then has each run's checks, a
 `FC /B` of the two RF print jobs (must be equal), and a summary of every
 "x of y" line (x must equal y). The files it writes stay in `TST`, for
-comparing with the preview's references on Linux. `TSTWRITE P` (or `PS`,
+comparing with the preview's references on Linux. `TSTWRITE P` (PCL; or `PS`,
 `9`, `9H`) runs no tests and prints the one-page `DE.MD` to LPT1, so a
-real printout costs one sheet. `TSTWRITE F` (or `F PS`) prints `SERIF.MD`
+real printout costs one sheet. The test runs pass `PCL`, so their print
+files are PCL as before. `TSTWRITE F` (or `F PCL`) prints `SERIF.MD`
 twice, the body text in Sans and then in Serif, to compare on paper; the
 page prints colours as greys, with highlights and a red underline before
 blue text, which must keep its own grey. In DOSBox-X under the 386's memory, all
@@ -862,9 +868,10 @@ is encoded. In DOSBox-X at about 386 speed, encoding `SPHERES.PGM` for the
 welcome page takes most of the 4 s, and opening the 200 KB `BIG.MD` takes
 about 30 s. `T` prints each step's time at exit (`CEGWRITE T > TIME.TXT`).
 
-**Command line:** `CEGWRITE [file] [K=script] [S=dictionary] [SERIF] [PS] [9] [9H] [9D] [W] [E] [G0-G3] [T] [B] [R] [D]`.
+**Command line:** `CEGWRITE [file] [K=script] [S=dictionary] [SERIF] [PCL] [PS] [9] [9H] [9D] [W] [E] [G0-G3] [T] [B] [R] [D]`.
 `SERIF` sets the body text in DejaVu Serif,
-`PS` prints PostScript, `9`/`9H`/`9D` the Epson 9-pin at 120, 240 or draft;
+`PCL` prints PCL 5 instead of PostScript (`PS`, the default),
+`9`/`9H`/`9D` the Epson 9-pin at 120, 240 or draft;
 `W` puts a long document in swap files, `E` leaves EMS alone; `T` times the
 startup; `B` prints the
 timings, the free heap and the EMS use (`CEGWRITE B > BENCH.TXT`). Build with

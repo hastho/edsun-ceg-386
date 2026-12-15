@@ -264,7 +264,7 @@ VAR
   UseEms  : Boolean;               { not switched off with E }
   BodySerif : Boolean;             { SERIF: body text in DejaVu Serif }
   UseSwap : Boolean;               { W: the document store on disk }
-  UsePS   : Boolean;               { PS: print PostScript to LPT1 }
+  UsePS   : Boolean;               { PostScript (the default; PCL: off) }
   UseDot  : Boolean;               { 9, 9H, 9D: Epson 9-pin to LPT1 }
   GEms    : Boolean;
   GHandle : Word;

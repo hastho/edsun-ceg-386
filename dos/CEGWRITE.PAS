@@ -34,7 +34,8 @@
                 [S+] [S-] (shift), [#228] a Latin-1 letter, [Q] quit
          S=     OpenSpellGEOS dictionary (default EN_GB.DCT, with its
                 .HYP and .THS; S=DE_DE.DCT German; S= none)
-         PS     print PostScript (else PCL; or a file name ending .PS)
+         PS     print PostScript (the default; or a file name ending .PS)
+         PCL    print PCL 5 instead (or a file name ending .PCL)
          SERIF  body text in DejaVu Serif (headings stay Sans)
          9      print to an Epson 9-pin (Seikosha SP-1900) at 120 dpi;
                 9H 240 dpi, 9D draft 72 dpi down (or a name ending .ESC)
@@ -1373,6 +1374,30 @@ BEGIN
   end;
 END;
 
+{ a file name's ending chooses the printer language, else the command
+  line: PostScript, PCL with PCL, the 9-pin with 9.  Its own procedure:
+  TP6 gives every string expression a 256-byte temporary in the frame,
+  and PrintDoc's frame is on the stack while CEGPRN prints }
+PROCEDURE PrnLang(Name : STRING);
+VAR E : STRING[4];
+BEGIN
+  E := '';
+  if Length(Name) >= 4 then E := UpStr(Copy(Name, Length(Name) - 3, 4));
+  PrnPS := UsePS and not UseDot;  PrnDot := UseDot;
+  if Copy(E, 2, 3) = '.PS' then
+  begin
+    PrnPS := True;  PrnDot := False;
+  end
+  else if E = '.PCL' then
+  begin
+    PrnPS := False;  PrnDot := False;
+  end
+  else if E = '.ESC' then
+  begin
+    PrnPS := False;  PrnDot := True;
+  end;
+END;
+
 PROCEDURE PrintDoc(Name : STRING);
 VAR
   Used : ARRAY[0..MAX_SETS - 1] OF Boolean;
@@ -1425,10 +1450,7 @@ BEGIN
         Msg := 'no printer font for ' + IntStr(Hdr[I].Ppem) + ' px';
         Exit;
       end;
-  PrnPS := UsePS or ((Length(Name) > 3) and
-           (UpStr(Copy(Name, Length(Name) - 2, 3)) = '.PS'));
-  PrnDot := (UseDot or ((Length(Name) > 4) and
-            (UpStr(Copy(Name, Length(Name) - 3, 4)) = '.ESC'))) and not PrnPS;
+  PrnLang(Name);
   { what CEGPRN takes: image rows (2 x 2.6 KB); PostScript a font
     buffer (8 KB); the 9-pin a band (6 KB), a scratch (8 KB), a
     column row (2 KB) and a font record (1.5 KB) per style }
@@ -1642,7 +1664,10 @@ BEGIN
         Ord('p'), Ord('P'): PrintDoc('LPT1');
         Ord('f'), Ord('F'):
           begin
-            Nm := Prompt('Print to file:', 'DOC.PCL');
+            if UseDot then Nm := 'DOC.ESC'
+            else if UsePS then Nm := 'DOC.PS'
+            else Nm := 'DOC.PCL';
+            Nm := Prompt('Print to file:', Nm);
             if Nm <> '' then PrintDoc(Nm);
           end;
         27, K_SF7: Done := True;
@@ -3138,7 +3163,7 @@ VAR
   {$ENDIF}
 BEGIN
   DoBench := False;  DoDump := False;  UsePascal := False;
-  UseEms := True;  UseSwap := False;  UsePS := False;  UseDot := False;
+  UseEms := True;  UseSwap := False;  UsePS := True;  UseDot := False;
   BodySerif := False;
   ScriptOn := False;  FileArg := '';  ShowTimes := False;
   ProgOn := False;
@@ -3159,6 +3184,7 @@ BEGIN
     else if UpStr(Arg) = 'W' then UseSwap := True
     else if UpStr(Arg) = 'T' then ShowTimes := True
     else if UpStr(Arg) = 'PS' then UsePS := True
+    else if UpStr(Arg) = 'PCL' then UsePS := False
     else if UpStr(Arg) = 'SERIF' then BodySerif := True
     else if UpStr(Arg) = '9' then UseDot := True
     else if UpStr(Arg) = '9H' then
