@@ -888,8 +888,12 @@ END;
 { ---------------------------------------------------------------
   The job, in PCL or PostScript
   --------------------------------------------------------------- }
+VAR
+  PclTxtShade : Integer;           { PCL: the text's shade (PrnShade) }
+
 PROCEDURE PrnJobBegin(Letter : Boolean);
 BEGIN
+  PclTxtShade := 100;              { after ESC E: solid black }
   if PrnDot then
   begin
     DotJobBegin(Letter);
@@ -1012,7 +1016,15 @@ BEGIN
     PrnStr(LStr(Y) + 'Y');
     PrnNum('*c', W, 'a');
     if Shade >= 100 then PrnStr(LStr(H) + 'b0P')
-    else PrnStr(LStr(H) + 'b' + LStr(Shade) + 'g2P');
+    else
+    begin
+      PrnStr(LStr(H) + 'b' + LStr(Shade) + 'g2P');
+      { the fill set the pattern ID; grey text keeps its own (HP
+        latches it at *v2T, but a printer that does not would print the
+        next grey text in the fill's shade) }
+      if (PclTxtShade < 100) and (PclTxtShade <> Shade) then
+        PrnNum('*c', PclTxtShade, 'G');
+    end;
   end;
 END;
 
@@ -1020,11 +1032,16 @@ PROCEDURE PrnShade(Shade : Integer);
 BEGIN
   if PrnDot then DShade := Shade
   else if PrnPS then PrnStr(LStr(Shade) + ' g'#10)
-  else if Shade >= 100 then PrnStr(#27'*v0T')
+  else if Shade >= 100 then
+  begin
+    PrnStr(#27'*v0T');
+    PclTxtShade := 100;
+  end
   else
   begin
     PrnNum('*c', Shade, 'G');
     PrnStr(#27'*v2T');
+    PclTxtShade := Shade;
   end;
 END;
 

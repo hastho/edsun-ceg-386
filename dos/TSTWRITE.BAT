@@ -6,6 +6,8 @@ rem   TSTWRITE P    no tests: print TST\DE.MD, one page, to LPT1 (PCL)
 rem   TSTWRITE PS   the same page as PostScript
 rem   TSTWRITE 9    the same page to the 9-pin on LPT1, 120 dpi
 rem   TSTWRITE 9H   ... 240 dpi
+rem   TSTWRITE F    no tests: print TST\SERIF.MD twice to LPT1, the body
+rem                 text in DejaVu Sans, then in Serif (F PS: PostScript)
 rem
 rem Run it in the CEGWRITE directory: CEGWRITE.EXE, CEGWRITE.OVR,
 rem CEGWRITE.FNT, CEGWRITE.PCF, EN_GB.DCT/.HYP/.THS, DE_DE.DCT/.HYP/
@@ -46,6 +48,8 @@ if "%1"=="Ps" goto prps
 if "%1"=="9" goto pr9
 if "%1"=="9H" goto pr9h
 if "%1"=="9h" goto pr9h
+if "%1"=="F" goto prfont
+if "%1"=="f" goto prfont
 if not "%1"=="" goto usage
 
 rem remove what earlier runs wrote
@@ -347,9 +351,15 @@ echo Printing one page (DE.MD) to LPT1 9H
 ..\CEGWRITE DE.MD K=PRN.KEY 9H
 cd ..
 goto end
+:prfont
+echo Printing TST\SERIF.MD to LPT1, Sans then Serif %2
+..\CEGWRITE SERIF.MD K=PRN.KEY %2
+..\CEGWRITE SERIF.MD K=PRN.KEY SERIF %2
+cd ..
+goto end
 :usage
 cd ..
-echo Usage: TSTWRITE [P / PS / 9 / 9H]
+echo Usage: TSTWRITE [P / PS / 9 / 9H / F / F PS]
 goto end
 :nofile
 echo CEGWRITE.EXE, .OVR, .FNT, .PCF and TST\ (BIG.PGM, the GIFs, every .KEY) needed here

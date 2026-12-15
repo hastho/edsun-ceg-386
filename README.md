@@ -452,8 +452,11 @@ pixels above 25 MHz.
 
 **Text.** DejaVu Sans in four styles: normal 13 px, heading 1 24 px, heading 2
 17 px, and Sans Mono 13 px. Each style comes in regular, bold, italic and bold
-italic, and in all 16 VGA colours. `python3 MKGLYPH.PY wp` pre-renders the 20
-glyph sets (271 KB) into `CEGWRITE.FNT`, hinted as in CEGTX640. Each set has
+italic, and in all 16 VGA colours. With `SERIF` on the command line the normal
+style uses DejaVu Serif 13 px in the same four cuts instead; headings, mono,
+the bar and the dialogs stay Sans, and the printer gets Serif bitmaps too.
+`python3 MKGLYPH.PY wp` pre-renders the 24 glyph sets (313 KB) into
+`CEGWRITE.FNT`, hinted as in CEGTX640. Each set has
 ASCII and 32 Latin-1 letters: ÄÖÜäöüß, éèêëàâçîïôûùñ ÉÀ áíóú Ç, § ° £ « ». The editor
 loads a set when its style is first used. Encoding: one `[BG][FG] 223` set-up
 before each run, a `223` pad after it, coverage through the measured code
@@ -638,7 +641,7 @@ welcome page and checks three round trips (3 of 3 equal). The DOS and
 preview copies of the saved file are byte-identical.
 
 **Memory.** With an EMS driver (EMM386 or a memory board), all glyph
-sets get one EMS handle (271 KB) and are read into it when first used.
+sets get one EMS handle (313 KB) and are read into it when first used.
 No set crosses more than one page boundary. Physical pages 0–2 show a
 48 KB window of the sets, and any set inside the window is used without
 a call to the driver. The status bar's two sets and the body text come
@@ -839,7 +842,10 @@ redo, Reveal Codes, a round trip, PCL and PostScript. The tests run inside `TST`
 "x of y" line (x must equal y). The files it writes stay in `TST`, for
 comparing with the preview's references on Linux. `TSTWRITE P` (or `PS`,
 `9`, `9H`) runs no tests and prints the one-page `DE.MD` to LPT1, so a
-real printout costs one sheet. In DOSBox-X under the 386's memory, all
+real printout costs one sheet. `TSTWRITE F` (or `F PS`) prints `SERIF.MD`
+twice, the body text in Sans and then in Serif, to compare on paper; the
+page prints colours as greys, with highlights and a red underline before
+blue text, which must keep its own grey. In DOSBox-X under the 386's memory, all
 37 runs pass and every written file is identical to the preview's. The
 `[V]` checks (about 330 in all) checksum every screen row twice; with a
 32-bit rotate per byte, which TP6 compiles to bit-by-bit shift loops,
@@ -856,7 +862,8 @@ is encoded. In DOSBox-X at about 386 speed, encoding `SPHERES.PGM` for the
 welcome page takes most of the 4 s, and opening the 200 KB `BIG.MD` takes
 about 30 s. `T` prints each step's time at exit (`CEGWRITE T > TIME.TXT`).
 
-**Command line:** `CEGWRITE [file] [K=script] [S=dictionary] [PS] [9] [9H] [9D] [W] [E] [G0-G3] [T] [B] [R] [D]`.
+**Command line:** `CEGWRITE [file] [K=script] [S=dictionary] [SERIF] [PS] [9] [9H] [9D] [W] [E] [G0-G3] [T] [B] [R] [D]`.
+`SERIF` sets the body text in DejaVu Serif,
 `PS` prints PostScript, `9`/`9H`/`9D` the Epson 9-pin at 120, 240 or draft;
 `W` puts a long document in swap files, `E` leaves EMS alone; `T` times the
 startup; `B` prints the

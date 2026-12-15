@@ -262,6 +262,7 @@ VAR
   { glyph sets in EMS: all packed under one handle, none crossing more
     than one page boundary, mapped at physical pages 0..1 }
   UseEms  : Boolean;               { not switched off with E }
+  BodySerif : Boolean;             { SERIF: body text in DejaVu Serif }
   UseSwap : Boolean;               { W: the document store on disk }
   UsePS   : Boolean;               { PS: print PostScript to LPT1 }
   UseDot  : Boolean;               { 9, 9H, 9D: Epson 9-pin to LPT1 }
@@ -713,6 +714,15 @@ BEGIN
     else if Bold then FaceOf := 2
     else if Ital then FaceOf := 3
     else FaceOf := 0;
+    { SERIF: the body text in faces 8..11 (Serif, Bold, Italic, Bold
+      Italic); the headings stay Sans, like the bar and the dialogs }
+    if BodySerif and (Cls = 0) then
+    begin
+      FaceOf := 8;
+      if Bold then FaceOf := 9;
+      if Ital then FaceOf := 10;
+      if Bold and Ital then FaceOf := 11;
+    end;
   end;
 END;
 

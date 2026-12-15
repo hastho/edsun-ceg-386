@@ -35,6 +35,7 @@
          S=     OpenSpellGEOS dictionary (default EN_GB.DCT, with its
                 .HYP and .THS; S=DE_DE.DCT German; S= none)
          PS     print PostScript (else PCL; or a file name ending .PS)
+         SERIF  body text in DejaVu Serif (headings stay Sans)
          9      print to an Epson 9-pin (Seikosha SP-1900) at 120 dpi;
                 9H 240 dpi, 9D draft 72 dpi down (or a name ending .ESC)
          W      without EMS: the long document in swap files
@@ -1229,7 +1230,6 @@ VAR
   Pen, PA : LongInt;
   H, HA : Byte;
   C : Char;
-  Any : Boolean;
 
   PROCEDURE Flush(PB : LongInt);
   BEGIN
@@ -1237,14 +1237,13 @@ VAR
     begin
       PrnRule(DotX(PA), Y * 4, DotX(PB) - DotX(PA),
               LongInt(L.H - L.Gap) * 4, HL_SHADE[HA]);
-      Any := True;
     end;
   END;
 
 BEGIN
   L := Lines^[LI];
   Pen := LongInt(TXT_X0 + L.X) * 64;
-  HA := 0;  PA := Pen;  Any := False;
+  HA := 0;  PA := Pen;
   for P := L.Start to L.Start + L.Len - 1 do
   begin
     C := Txt^[P];
@@ -1267,8 +1266,6 @@ BEGIN
     end;
   end;
   Flush(Pen);
-  { PCL: a shaded rectangle sets the pattern text uses as well }
-  if Any then PrnShadeNow := -1;
 END;
 
 { line LI's decoration, as PutDeco draws it on the screen; Y: its top
@@ -3142,6 +3139,7 @@ VAR
 BEGIN
   DoBench := False;  DoDump := False;  UsePascal := False;
   UseEms := True;  UseSwap := False;  UsePS := False;  UseDot := False;
+  BodySerif := False;
   ScriptOn := False;  FileArg := '';  ShowTimes := False;
   ProgOn := False;
   DicName := DIC_NAME;  BeepN := 0;  Beeping := False;
@@ -3161,6 +3159,7 @@ BEGIN
     else if UpStr(Arg) = 'W' then UseSwap := True
     else if UpStr(Arg) = 'T' then ShowTimes := True
     else if UpStr(Arg) = 'PS' then UsePS := True
+    else if UpStr(Arg) = 'SERIF' then BodySerif := True
     else if UpStr(Arg) = '9' then UseDot := True
     else if UpStr(Arg) = '9H' then
     begin

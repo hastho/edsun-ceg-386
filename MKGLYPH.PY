@@ -7,7 +7,9 @@ Usage:  python3 MKGLYPH.PY            -> CEGGLYPH.FNT  (CEGTX640)
 CEGWRITE.FNT holds only variant 0 (the font's own choice), for eight
 faces: 0 Sans, 1 Sans Mono, 2 Sans Bold, 3 Sans Oblique, 4 Sans Bold
 Oblique, 5 Mono Bold, 6 Mono Oblique, 7 Mono Bold Oblique; the Sans
-faces at 11, 13, 17 and 24 px, the Mono faces at 13 px.
+faces at 11, 13, 17 and 24 px, the Mono faces at 13 px.  Then the
+Serif body text (CEGWRITE SERIF): 8 Serif, 9 Serif Bold, 10 Serif
+Italic, 11 Serif Bold Italic, at 13 px.
 
 The glyphs come from FreeType with the font's own TrueType bytecode
 hinting, run by the classic (v35) interpreter: the full hinting of the
@@ -38,7 +40,7 @@ File layout, little endian:
       left (i8), top (i8), advance in 1/64 pixel (u16)
     bitmaps, row by row, one byte (0..32) per pixel
 
-Fonts: DejaVu Sans and DejaVu Sans Mono (Bitstream Vera licence: free
+Fonts: DejaVu Sans, Sans Mono and Serif (Bitstream Vera licence: free
 redistribution, also of derived renderings).
 """
 import os
@@ -60,9 +62,12 @@ if WP:
         "DejaVuSans.ttf", "DejaVuSansMono.ttf", "DejaVuSans-Bold.ttf",
         "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf",
         "DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Oblique.ttf",
-        "DejaVuSansMono-BoldOblique.ttf")]
+        "DejaVuSansMono-BoldOblique.ttf",
+        "DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf",
+        "DejaVuSerif-BoldItalic.ttf")]
     SANS = [11, 13, 17, 24]
-    SIZES = [SANS, [13], SANS, SANS, SANS, [13], [13], [13]]
+    SIZES = [SANS, [13], SANS, SANS, SANS, [13], [13], [13],
+             [13], [13], [13], [13]]
     VARIANTS = (0,)
 else:
     DST = "CEGGLYPH.FNT"

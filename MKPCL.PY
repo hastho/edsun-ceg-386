@@ -3,8 +3,8 @@
 
 Usage:  python3 MKPCL.PY
 
-For every glyph set in CEGWRITE.FNT (DejaVu Sans and Sans Mono, the
-same faces and sizes) a black and white set at four times the pixel
+For every glyph set in CEGWRITE.FNT but the 11 px status bar (DejaVu
+Sans, Sans Mono and the Serif body text, the same faces and sizes) a black and white set at four times the pixel
 size: the screen is 75 dpi, the LaserJet 300 dpi, so a 13 px screen
 glyph becomes a 52 dot printer glyph, both 12.5 points.  Hinted by the
 fonts' own TrueType bytecode (classic v35 interpreter), rendered 1-bit.
@@ -26,7 +26,7 @@ File layout (little endian unless said):
           (ASCII 32..126, then the codes in EXTRA)
           (descriptor big endian; delta X at bytes 14..15)
 
-Fonts: DejaVu Sans and DejaVu Sans Mono (Bitstream Vera licence: free
+Fonts: DejaVu Sans, Sans Mono and Serif (Bitstream Vera licence: free
 redistribution, also of derived renderings).
 """
 import os
@@ -42,12 +42,16 @@ FONTS = [DJ + f for f in (
     "DejaVuSans.ttf", "DejaVuSansMono.ttf", "DejaVuSans-Bold.ttf",
     "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf",
     "DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Oblique.ttf",
-    "DejaVuSansMono-BoldOblique.ttf")]
+    "DejaVuSansMono-BoldOblique.ttf",
+    "DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf",
+    "DejaVuSerif-BoldItalic.ttf")]
 SANS = [13, 17, 24]                    # 11 px is the status bar only
-SIZES = [SANS, [13], SANS, SANS, SANS, [13], [13], [13]]
-BOLD = {2, 4, 5, 7}
-ITALIC = {3, 4, 6, 7}
+SIZES = [SANS, [13], SANS, SANS, SANS, [13], [13], [13],
+         [13], [13], [13], [13]]
+BOLD = {2, 4, 5, 7, 9, 11}
+ITALIC = {3, 4, 6, 7, 10, 11}
 MONO = {1, 5, 6, 7}
+SERIF = {8, 9, 10, 11}
 SCALE = 4                              # 300 dpi / 75 dpi
 
 
@@ -71,8 +75,10 @@ def font_header(fi, ppem, asc, desc, cellw, space_adv, xh):
     h += bytes([0,                     # width type
                 1 if fi in ITALIC else 0,          # style LSB
                 3 if fi in BOLD else 0,            # stroke weight
-                3 if fi in MONO else 4,            # typeface LSB
-                0, 0, 2, 0])           # typeface MSB, serif, quality, placement
+                3 if fi in MONO else 5 if fi in SERIF else 4,  # typeface LSB
+                0,                     # typeface MSB
+                128 if fi in SERIF else 0,         # serif style (serif)
+                2, 0])                 # quality, placement
     h += struct.pack(">bB", -max(3, ppem * SCALE // 12), max(1, ppem * SCALE // 16))
     h += be16(asc + desc)              # text height
     h += be16(space_adv)               # text width
@@ -80,7 +86,8 @@ def font_header(fi, ppem, asc, desc, cellw, space_adv, xh):
     h += bytes([0, 0])                 # pitch, height extended
     h += be16(0)                       # cap height
     h += struct.pack(">I", 0)          # font number
-    name = ("DejaVu Sans Mono" if fi in MONO else "DejaVu Sans")[:16]
+    name = ("DejaVu Sans Mono" if fi in MONO else
+            "DejaVu Serif" if fi in SERIF else "DejaVu Sans")[:16]
     h += name.encode().ljust(16, b" ")
     assert len(h) == 64
     return bytes(h)
