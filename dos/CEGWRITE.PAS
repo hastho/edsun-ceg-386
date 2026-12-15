@@ -6,7 +6,7 @@
   FRAC640), CEG Mode 15 (Advanced-8 + DPL).  Text is DejaVu Sans and
   Sans Mono, pre-rendered with the fonts' TrueType hinting into
   CEGWRITE.FNT (MKGLYPH.PY wp); the RAMDAC blends every glyph edge.
-  Images are 8-bit greyscale PGM files.
+  Images are GIF (colours shown as greys) or 8-bit greyscale PGM files.
 
   Keys:  arrows, Home/End, PgUp/PgDn, Ctrl+Home/End   move
          Shift + a move key (or Alt+M, then move), the mouse  select
@@ -16,7 +16,7 @@
          F1 help  F2 save  F3 open  F4 insert image  F9 repaint
          F5 normal  F6 heading 1  F7 heading 2  F8 mono  (paragraph)
          Alt+B bold  Alt+I italic  Alt+U underline  Alt+K strike
-         Alt+C colour  (selection, or what you type next)
+         Alt+C colour  Alt+P highlight  (selection, or what you type next)
          Alt+L list  Alt+Q quote  Alt+T table  Alt+H rule  Alt+J justify
          Alt+F3 Reveal Codes  Alt+F1 thesaurus  Alt+G image gamma
          Shift+F8 format (justify, hyphenate, grey, page numbers,
@@ -46,8 +46,8 @@
          R      reference: Pascal glyph blit and encoder (the DOS
                 build uses assembly), for comparison
          D      write every encoded row to CEGWRITE.VRM
-  Files: CEGWRITE.EXE, CEGWRITE.OVR (the overlaid units CEGMD and
-         CEGPRN), CEGWRITE.FNT (MKGLYPH.PY wp), CEGWRITE.PCF
+  Files: CEGWRITE.EXE, CEGWRITE.OVR (the overlaid units CEGMD,
+         CEGPRN and CEGGIF), CEGWRITE.FNT (MKGLYPH.PY wp), CEGWRITE.PCF
          (MKPCL.PY), a dictionary, SPHERES.PGM
 
   Text encoding (as CEGTX640, measured on the hardware 2026-12-09):
@@ -71,10 +71,13 @@
   image is at most 512 x 400 pixels and 64000 bytes; larger files are
   reduced by whole factors as they load.
 
-  Document file (.CGW): 'CGW2', length (u32), all text bytes, all
+  Document file (.CGW): 'CGW3', length (u32), all text bytes, all
   attribute bytes, 8 image file names (80 bytes each, Pascal
-  strings), the 16 style slots, the page settings and the header
-  (CGW1, one window of text and 3 images, still opens).
+  strings), the 16 style slots, the page settings and the header,
+  then per image slot width and height (u16, 0 = empty) and the
+  encoded rows, so opening needs neither the PGM nor the encoder
+  (CGW2 without the images and CGW1, one window of text and 3
+  images, still open).
   Text: Latin-1 (ASCII 32..126 and the letters with glyphs), #13
   ends a paragraph, #1 is an image (its attribute byte is the image
   slot), #2 a paragraph format code, #9 a tab.  Attribute: bits 0-3 colour,
@@ -105,11 +108,12 @@ USES
   Crt,
   Dos,
   {$ENDIF}
-  CEGVID, CEGMD, CEGEMS, CEGPRN, CEGSPELL, CEGSTORE, CEGWBASE, CEGWDOC;
+  CEGVID, CEGMD, CEGEMS, CEGPRN, CEGSPELL, CEGSTORE, CEGWBASE, CEGGIF, CEGWDOC;
 
 {$IFNDEF FRONTLINUX}
 {$O CEGMD}
 {$O CEGPRN}
+{$O CEGGIF}
 {$ENDIF}
 
 { ===============================================================
@@ -130,8 +134,11 @@ END;
 PROCEDURE Welcome;
 CONST
   N = $00;  H1 = $40 OR A_BOLD;  H2 = $80 OR A_BOLD;  M = $C0;
+VAR Y : Integer;
 BEGIN
   NewDoc;
+  Y := MdSlot(0, 1 SHL ST_HLSH);   { black on yellow }
+  if Y < 0 then Y := 0;
   Add('CEGWRITE' + CH_PARA, H1 OR 1);
   Add('Every glyph on this page is anti-aliased by the RAMDAC. The Edsun ' +
       'CEG/DAC of 1991 blends two palette colours whenever it meets one of ' +
@@ -154,12 +161,15 @@ BEGIN
   Add('green', N OR 2);
   Add(', ', N);
   Add('blue', N OR 1);
-  Add(' or any other of the 16 VGA colours (Alt+C). F5 to F8 set the ' +
-      'style of a paragraph:' + CH_PARA, N);
+  Add(' or any other of the 16 VGA colours (Alt+C). Alt+P ', N);
+  Add('highlights text', N OR Y);
+  Add(' in yellow or green, and the CEG blends every letter into its ' +
+      'highlight as well. F5 to F8 set the style of a paragraph:' +
+      CH_PARA, N);
   Add('F8: DejaVu Sans Mono for listings, 13 px' + CH_PARA, M);
   Add('Greyscale images' + CH_PARA, H2);
-  Add('F4 inserts an 8-bit greyscale PGM file. Each image row is encoded ' +
-      'once, when the image loads: ', N);
+  Add('F4 inserts a GIF or an 8-bit greyscale PGM file, in grey. Each ' +
+      'image row is encoded once, when the image loads: ', N);
   Add('runs of two neighbouring entries of a grey ramp plus blend codes, ' +
       'so gradients get steps finer than the palette has.' + CH_PARA, N);
 END;
@@ -169,7 +179,7 @@ VAR
   T : ARRAY[0..1] OF Char;
   A : ARRAY[0..1] OF Byte;
 BEGIN
-  if LoadPGM('SPHERES.PGM', 0) then
+  if LoadImage('SPHERES.PGM', 0) then
   begin
     T[0] := CH_IMG;  A[0] := 0;
     T[1] := CH_PARA;  A[1] := 0;
@@ -282,6 +292,7 @@ BEGIN
       else if T = 'AT' then K := K_ALTT
       else if T = 'AU' then K := K_ALTU
       else if T = 'AK' then K := K_ALTK
+      else if T = 'AP' then K := K_ALTP
       else if T = 'S+' then K := K_SHON
       else if T = 'S-' then K := K_SHOFF
       else if T = 'Q' then K := K_QUIT
@@ -414,7 +425,7 @@ CONST
     '',
     '^F2^ save: .MD = Markdown with styles and images, .TXT = plain',
     '^F3^ open a Markdown (.MD), text or old .CGW document',
-    '^F4^ insert a greyscale image (8-bit binary PGM)   ^F9^ repaint',
+    '^F4^ insert an image (GIF or PGM, shown in grey)   ^F9^ repaint',
     '^Shift+F7^ preview: ^P^ prints, ^F^ to a file (.PS PostScript, .ESC Epson)',
     '^F10^ spelling: the next unknown word, with suggestions  ^Alt+S^ on/off',
     '^Alt+F1^ thesaurus: other words for the one at the cursor',
@@ -429,7 +440,7 @@ CONST
     '^F5^ normal   ^F6^ heading 1   ^F7^ heading 2 (again: 3, 4, 5, 6)',
     '^F8^ mono     (the paragraph, or every paragraph in the selection)',
     '^Alt+B^ bold   ^Alt+I^ italic   ^Alt+C^ next colour   ^Alt+G^ image gamma',
-    '^Alt+U^ underline   ^Alt+K^ strikethrough',
+    '^Alt+U^ underline   ^Alt+K^ strikethrough   ^Alt+P^ highlight',
     '      (for the selection, or for what you type next)',
     '^Alt+L^ list: bullets, numbers, none   ^Alt+Q^ quote on / off',
     '^Alt+T^ table rows: ^Tab^ goes to the next column (a tab elsewhere)',
@@ -484,21 +495,26 @@ END;
   =============================================================== }
 { script [V]: the screen as drawn so far must equal a full redraw.
   Compares a checksum of every document row, read back from VRAM
-  (HW) or from the preview's copy; the result is printed at exit. }
+  (HW) or from the preview's copy; the result is printed at exit.
+  The row's 20 chunk checksums (the drawing's own, in assembly on
+  DOS) combined: a LongInt rotate per byte took TP6 about 24 s per
+  [V] on the 386, as each shift is a loop of single-bit shifts. }
 FUNCTION RowSum(Y : Integer) : LongInt;
 VAR
   T : TCegRow;
-  X : Integer;
+  S : TRowSums;
+  C : Integer;
   H : LongInt;
 BEGIN
   {$IFDEF HARDWARE}
   Move(Mem[$A000 : CegVramOfs(LongInt(VramRow(Y)) * SCR_W)], T, SCR_W);
+  ChunkSumsA(T, S, 0, NCHUNK);
   {$ELSE}
   T := Vram^[VramRow(Y)];
+  ChunkSumsP(T, S, 0, NCHUNK);
   {$ENDIF}
   H := Y;
-  for X := 0 to SCR_W - 1 do
-    H := ((H SHL 5) OR ((H SHR 27) AND 31)) XOR T[X];
+  for C := 0 to NCHUNK - 1 do H := H * 33 + S[C];
   RowSum := H;
 END;
 
@@ -566,11 +582,10 @@ BEGIN
   AddB(Ord(Justify));
   if Hyphen then AddB(2);
   if PrnGrey then AddB(4);
-  TB := NIL;  AB := NIL;  ML := 0;
-  if NHead + NTail > 0 then
+  if not PartBufs(TB, AB, ML) then
   begin
-    ML := MaxSegLen;
-    GetMem(TB, ML);  GetMem(AB, ML);
+    DocSum := -1;  N := -1;            { no room: never equal }
+    Exit;
   end;
   for K := 0 to DocParts - 1 do
   begin
@@ -636,7 +651,7 @@ BEGIN
     if LoadDoc('RT.MD') then
     begin
       S1 := DocSum(N1);
-      Bad := (S1 <> S0) or (N1 <> N0);
+      Bad := (N0 < 0) or (N1 < 0) or (S1 <> S0) or (N1 <> N0);
     end;
   Inc(RtN);
   if Bad then
@@ -711,6 +726,7 @@ TYPE
   TPgSrc = RECORD                   { a page, row by row }
     Pg, Line, RIn, Y : Integer;
     Band : PGBand;
+    Rows : Integer;                 { rows Band holds: its tallest line }
   END;
 
 VAR
@@ -835,6 +851,9 @@ VAR
 
 { colour C in print, in percent of black: black, or with Shift+F8 G a
   grey by its luminance, at the 5MP's shading levels }
+CONST
+  HL_SHADE : ARRAY[1..HL_N] OF Integer = (10, 20);   { highlights, percent }
+
 FUNCTION ShadeOf(C : Byte) : Integer;
 VAR L : LongInt;
 BEGIN
@@ -860,7 +879,10 @@ VAR
   D : PSetData;
   G : PGlyph;
   A : Byte;
+  HlX : ARRAY[0..SCR_W - 1] OF Byte;   { each column's highlight }
+  AnyHl : Boolean;
 BEGIN
+  FillChar(HlX, SCR_W, 0);  AnyHl := False;
   L := Lines^[I];
   Rows := L.H - L.Gap;
   if Rows > BAND_MAX then Rows := BAND_MAX;
@@ -871,8 +893,16 @@ BEGIN
   if L.Len > 0 then
   for P := L.Start to L.Start + L.Len - 1 do
     if Txt^[P] = CH_TAB then
+    begin
+      X0 := (Pen + 32) SHR 6;
       Pen := Word(LongInt(TXT_X0 + L.X) * 64 +
-                  TabNext(LongInt(Pen) - LongInt(TXT_X0 + L.X) * 64, L.Tw))
+                  TabNext(LongInt(Pen) - LongInt(TXT_X0 + L.X) * 64, L.Tw));
+      if (StyHl(Att^[P]) <> 0) and ((Pen + 32) SHR 6 <= SCR_W) then
+      begin
+        FillChar(HlX[X0], (Pen + 32) SHR 6 - X0, StyHl(Att^[P]));
+        AnyHl := True;
+      end;
+    end
     else if (GlyOf[Txt^[P]] <> 255) then
     begin
       A := Att^[P];
@@ -884,6 +914,12 @@ BEGIN
       Pen := Pen + G^.Adv;
       if PrnGrey and ((Pen + 32) SHR 6 > X0) and ((Pen + 32) SHR 6 <= SCR_W) then
         FillChar(FgCol[X0], (Pen + 32) SHR 6 - X0, StyCol(A));
+      if (StyHl(A) <> 0) and ((Pen + 32) SHR 6 > X0) and
+         ((Pen + 32) SHR 6 <= SCR_W) then
+      begin
+        FillChar(HlX[X0], (Pen + 32) SHR 6 - X0, StyHl(A));
+        AnyHl := True;
+      end;
       if P < LV then DecoCov(A, X0, (Pen + 32) SHR 6, L.Base, Rows);
     end;
   if (L.Img = -2) and (L.Len > 0) then
@@ -897,6 +933,15 @@ BEGIN
   UseShade := PrnGrey;
   CovGrey(Rows, B);
   UseShade := False;
+  { highlights: the printed shade, linear, under the text }
+  if AnyHl then
+    for X := PAGE_X0 to PAGE_X1 do
+      if HlX[X] <> 0 then
+      begin
+        C := 100 - HL_SHADE[HlX[X]];
+        for R := 0 to Rows - 1 do
+          B^[R][X - PAGE_X0] := (B^[R][X - PAGE_X0] * C) DIV 100;
+      end;
 END;
 
 { the band's coverage (rows 0..Rows-1) as linear grey, 255 white }
@@ -1032,7 +1077,7 @@ BEGIN
       else
       begin
         if S.RIn = 0 then GreyLine(S.Line, S.Band);
-        if S.RIn < BAND_MAX then Move(S.Band^[S.RIn], Out, PAGE_W);
+        if S.RIn < S.Rows then Move(S.Band^[S.RIn], Out, PAGE_W);
       end;
       Inc(S.RIn);
       if S.RIn >= CH then
@@ -1059,26 +1104,63 @@ BEGIN
   PvTabs := True;
 END;
 
-{ pages P and P + 1 at half size, reduced 2:1 in linear light }
-PROCEDURE DrawPreview(P : Integer);
+{ the band rows page P needs: its tallest text line, at least the 20
+  of the header and the page number }
+FUNCTION PgRows(P : Integer) : Integer;
+VAR I, H, R : Integer;
+BEGIN
+  R := 20;
+  I := FirstOfPage(P);
+  while (I < NLines) and (Lines^[I].Pg = P) do
+  begin
+    if Lines^[I].Img < 0 then
+    begin
+      H := Lines^[I].H - Lines^[I].Gap;
+      if H > BAND_MAX then H := BAND_MAX;
+      if H > R then R := H;
+    end;
+    Inc(I);
+  end;
+  PgRows := R;
+END;
+
+{ pages P and P + 1 at half size, reduced 2:1 in linear light; False
+  (and nothing drawn) when the heap has no room for the bands }
+FUNCTION DrawPreview(P : Integer) : Boolean;
 VAR
   SA, SB : TPgSrc;
   R0, R1 : ^TGreyRow;
   Row : TCegRow;
   Y, X, K, N, PvH : Integer;
   Two : Boolean;
+  BA, BB : Word;
 BEGIN
+  DrawPreview := False;
   if not PvTabs then PvTables;
   N := PvN;
   WinPage(P);
   Two := P + 1 < N;
-  New(R0);  New(R1);
-  New(SA.Band);
   SrcInit(SA, P);
+  SA.Rows := PgRows(P);  BA := SA.Rows * PAGE_W;  BB := 0;
   if Two then
   begin
-    New(SB.Band);
     SrcInit(SB, P + 1);
+    SB.Rows := PgRows(P + 1);  BB := SB.Rows * PAGE_W;
+  end;
+  { the bands are the large part: get them first }
+  if HeapForAll(LongInt(BA) + BB + 2 * SizeOf(TGreyRow), BA) then;
+  SA.Band := NIL;  SB.Band := NIL;  R0 := NIL;  R1 := NIL;
+  if HeapFree >= BA then GetMem(SA.Band, BA);
+  if (SA.Band <> NIL) and Two and (HeapFree >= BB) then GetMem(SB.Band, BB);
+  if (SA.Band <> NIL) and ((SB.Band <> NIL) or not Two) and
+     (HeapFree >= SizeOf(TGreyRow)) then New(R0);
+  if (R0 <> NIL) and (HeapFree >= SizeOf(TGreyRow)) then New(R1);
+  if R1 = NIL then
+  begin
+    if R0 <> NIL then Dispose(R0);
+    if SB.Band <> NIL then FreeMem(SB.Band, BB);
+    if SA.Band <> NIL then FreeMem(SA.Band, BA);
+    Exit;
   end;
   FillChar(Row, SCR_W, DESK_C);
   for Y := DOC_Y0 to PV_Y0 - 1 do PutRow(Y, Row);
@@ -1107,9 +1189,10 @@ BEGIN
   FillChar(Row, SCR_W, DESK_C);
   for Y := PV_Y0 + PvH to DOC_Y1 do PutRow(Y, Row);
   ShowBase;
-  Dispose(SA.Band);
-  if Two then Dispose(SB.Band);
-  Dispose(R0);  Dispose(R1);
+  Dispose(R1);  Dispose(R0);
+  if Two then FreeMem(SB.Band, BB);
+  FreeMem(SA.Band, BA);
+  DrawPreview := True;
 END;
 
 { the whole document as a PCL 5 job: the soft fonts it uses, then
@@ -1135,6 +1218,57 @@ BEGIN
   if Shade = PrnShadeNow then Exit;
   PrnShade(Shade);
   PrnShadeNow := Shade;
+END;
+
+{ line LI's highlights as shaded rectangles, the line's height, under
+  its text; Y: its top on the page (px) }
+PROCEDURE PrnMarks(LI : Integer; Y : LongInt);
+VAR
+  L : TLine;
+  P : Word;
+  Pen, PA : LongInt;
+  H, HA : Byte;
+  C : Char;
+  Any : Boolean;
+
+  PROCEDURE Flush(PB : LongInt);
+  BEGIN
+    if (HA <> 0) and (PB > PA) then
+    begin
+      PrnRule(DotX(PA), Y * 4, DotX(PB) - DotX(PA),
+              LongInt(L.H - L.Gap) * 4, HL_SHADE[HA]);
+      Any := True;
+    end;
+  END;
+
+BEGIN
+  L := Lines^[LI];
+  Pen := LongInt(TXT_X0 + L.X) * 64;
+  HA := 0;  PA := Pen;  Any := False;
+  for P := L.Start to L.Start + L.Len - 1 do
+  begin
+    C := Txt^[P];
+    if (C = CH_TAB) or (GlyOf[C] <> 255) then
+    begin
+      H := StyHl(Att^[P]);
+      if H <> HA then
+      begin
+        Flush(Pen);
+        HA := H;  PA := Pen;
+      end;
+      if C = CH_TAB then
+        Pen := LongInt(TXT_X0 + L.X) * 64 +
+               TabNext(Pen - LongInt(TXT_X0 + L.X) * 64, L.Tw)
+      else
+      begin
+        if C = ' ' then Pen := Pen + L.Jx;
+        Pen := Pen + AdvT[SetIdx[Att^[P] SHR 4]]^[GlyOf[C]];
+      end;
+    end;
+  end;
+  Flush(Pen);
+  { PCL: a shaded rectangle sets the pattern text uses as well }
+  if Any then PrnShadeNow := -1;
 END;
 
 { line LI's decoration, as PutDeco draws it on the screen; Y: its top
@@ -1294,6 +1428,27 @@ BEGIN
         Msg := 'no printer font for ' + IntStr(Hdr[I].Ppem) + ' px';
         Exit;
       end;
+  PrnPS := UsePS or ((Length(Name) > 3) and
+           (UpStr(Copy(Name, Length(Name) - 2, 3)) = '.PS'));
+  PrnDot := (UseDot or ((Length(Name) > 4) and
+            (UpStr(Copy(Name, Length(Name) - 3, 4)) = '.ESC'))) and not PrnPS;
+  { what CEGPRN takes: image rows (2 x 2.6 KB); PostScript a font
+    buffer (8 KB); the 9-pin a band (6 KB), a scratch (8 KB), a
+    column row (2 KB) and a font record (1.5 KB) per style }
+  NR := 0;
+  for I := 0 to NSets - 1 do if Used[I] then Inc(NR);
+  if PrnDot then
+    Y := 16384 + 6400 + 2048 + LongInt(NR) * 1600
+  else if PrnPS then
+    Y := 6144 + 8192
+  else
+    Y := 6144;
+  if PrnDot or PrnPS then XD := 8192 else XD := 2600;
+  if not HeapForAll(Y, XD) then
+  begin
+    Msg := 'Not enough memory to print';
+    Exit;
+  end;
   DrawBar(STAT_Y, '~e^Printing^~f to ' + Name + ' ...', '');
   if not PrnOpen(Name) then
   begin
@@ -1301,10 +1456,6 @@ BEGIN
     Exit;
   end;
   PrnXOfs := PCL_X0;
-  PrnPS := UsePS or ((Length(Name) > 3) and
-           (UpStr(Copy(Name, Length(Name) - 2, 3)) = '.PS'));
-  PrnDot := (UseDot or ((Length(Name) > 4) and
-            (UpStr(Copy(Name, Length(Name) - 3, 4)) = '.ESC'))) and not PrnPS;
   PrnJobBegin(Paper = 1);
   PrnShadeNow := 100;               { after a reset: solid black }
   for I := 0 to NSets - 1 do
@@ -1354,6 +1505,7 @@ BEGIN
         YD := (Y + L.Base) * 4;
         Out;
         PrnSetShade(100);
+        PrnMarks(LI, Y);
         PrnDeco(LI, Y, CurF);
         Pen := (TXT_X0 + L.X) * 64;
         NeedPos := True;
@@ -1464,33 +1616,40 @@ BEGIN
   Done := False;
   InPreview := True;
   repeat
-    DrawPreview(P);
-    if P + 1 < N then
-      Nm := 'Pages ' + IntStr(P + 1) + '-' + IntStr(P + 2)
+    if not DrawPreview(P) then
+    begin
+      Msg := 'Not enough memory for the preview';
+      Done := True;
+    end
     else
-      Nm := 'Page ' + IntStr(P + 1);
-    if Msg <> '' then Nm := Nm + '   ~e' + Msg;
-    Msg := '';
-    DrawBar(STAT_Y, '^Print preview^   ' + Nm + ' of ' + IntStr(N),
-            KeyTag('PgUp PgDn') + ' pages   ' + KeyTag('P') + ' print   ' +
-            KeyTag('F') + ' to file   ' + KeyTag('Esc') + ' back');
-    K := GetKey;
-    case K of
-      K_PGDN: if P + 2 < N then P := P + 2;
-      K_PGUP: if P >= 2 then P := P - 2;
-      K_HOME: P := 0;
-      K_END:  P := ((N - 1) DIV 2) * 2;
-      K_SHOT: SaveShot;
-      K_QUIT: begin
-                Quit := True;  Done := True;
-              end;
-      Ord('p'), Ord('P'): PrintDoc('LPT1');
-      Ord('f'), Ord('F'):
-        begin
-          Nm := Prompt('Print to file:', 'DOC.PCL');
-          if Nm <> '' then PrintDoc(Nm);
-        end;
-      27, K_SF7: Done := True;
+    begin
+      if P + 1 < N then
+        Nm := 'Pages ' + IntStr(P + 1) + '-' + IntStr(P + 2)
+      else
+        Nm := 'Page ' + IntStr(P + 1);
+      if Msg <> '' then Nm := Nm + '   ~e' + Msg;
+      Msg := '';
+      DrawBar(STAT_Y, '^Print preview^   ' + Nm + ' of ' + IntStr(N),
+              KeyTag('PgUp PgDn') + ' pages   ' + KeyTag('P') + ' print   ' +
+              KeyTag('F') + ' to file   ' + KeyTag('Esc') + ' back');
+      K := GetKey;
+      case K of
+        K_PGDN: if P + 2 < N then P := P + 2;
+        K_PGUP: if P >= 2 then P := P - 2;
+        K_HOME: P := 0;
+        K_END:  P := ((N - 1) DIV 2) * 2;
+        K_SHOT: SaveShot;
+        K_QUIT: begin
+                  Quit := True;  Done := True;
+                end;
+        Ord('p'), Ord('P'): PrintDoc('LPT1');
+        Ord('f'), Ord('F'):
+          begin
+            Nm := Prompt('Print to file:', 'DOC.PCL');
+            if Nm <> '' then PrintDoc(Nm);
+          end;
+        27, K_SF7: Done := True;
+      end;
     end;
   until Done;
   InPreview := False;
@@ -1730,6 +1889,10 @@ BEGIN
   end;
   W[0] := Chr(B - A);
   Move(Txt^[A], W[1], B - A);
+  if not HeapFor(SizeOf(TThVal)) then
+  begin
+    Msg := 'Not enough memory for the thesaurus';  Exit;
+  end;
   New(V);
   if not ThLookup(W, V^, TH_MAX, N) and
      not ((Length(W) > 3) and (W[Length(W)] = 's') and
@@ -2000,11 +2163,10 @@ VAR
   InW : Boolean;
 BEGIN
   W := 0;  C := 0;  InW := False;
-  TB := NIL;  AB := NIL;  ML := 0;
-  if NHead + NTail > 0 then
+  if not PartBufs(TB, AB, ML) then
   begin
-    ML := MaxSegLen;
-    GetMem(TB, ML);  GetMem(AB, ML);
+    Msg := 'Not enough memory to count the words';
+    Exit;
   end;
   for K := 0 to DocParts - 1 do
   begin
@@ -2320,7 +2482,8 @@ BEGIN
     On := StyDec(Att^[P0]) AND Bit = 0;
     if On then Op := 1 else Op := 2;
   end
-  else if K = K_ALTC then C := (StyCol(Att^[P0]) + 1) MOD 15;
+  else if K = K_ALTC then C := (StyCol(Att^[P0]) + 1) MOD 15
+  else if K = K_ALTP then C := (StyHl(Att^[P0]) + 1) MOD (HL_N + 1);
   Pos := 0;  Done := False;
   repeat
     A := Word(Pos - HeadLen);
@@ -2330,6 +2493,7 @@ BEGIN
           if On then SetAttrs(A, TLen, Bit, Bit) else SetAttrs(A, TLen, Bit, 0);
         K_ALTU, K_ALTK: StyApply(A, TLen, Op, Bit);
         K_ALTC: StyApply(A, TLen, 0, C);
+        K_ALTP: StyApply(A, TLen, 3, C);
         K_F5, K_F6, K_F8:
           begin
             SelA := A;  Cur := TLen;
@@ -2435,7 +2599,7 @@ BEGIN
     { Ctrl+A in a document larger than the window }
     AllSel := False;
     if (K = K_ALTB) or (K = K_ALTI) or (K = K_ALTU) or (K = K_ALTK) or
-       (K = K_ALTC) or ((K >= K_F5) and (K <= K_F8)) then
+       (K = K_ALTC) or (K = K_ALTP) or ((K >= K_F5) and (K <= K_F8)) then
     begin
       AllApply(K);
       K := K_NONE;
@@ -2632,7 +2796,7 @@ BEGIN
               end;
           end;
     K_F4: begin
-            S := Prompt('Image (PGM):', 'SPHERES.PGM');
+            S := Prompt('Image (GIF, PGM):', 'SPHERES.PGM');
             if S <> '' then InsertImage(S);
           end;
     K_F5: StyleKey(0);
@@ -2657,6 +2821,7 @@ BEGIN
     K_ALTB: ToggleBits(A_BOLD);
     K_ALTI: ToggleBits(A_ITAL);
     K_ALTC: NextColour;
+    K_ALTP: NextMark;
     K_ALTG: begin
               GammaIdx := (GammaIdx + 1) MOD NGAMMA;
               SetRamp;
@@ -2680,7 +2845,7 @@ BEGIN
     if (K = K_LEFT) and (Cur > 0) then Dec(Cur) else Inc(Cur);
   if not KeepGoal then GoalX := -1;
   IsStyle := (K = K_ALTB) or (K = K_ALTI) or (K = K_ALTC) or
-             (K = K_ALTU) or (K = K_ALTK) or
+             (K = K_ALTU) or (K = K_ALTK) or (K = K_ALTP) or
              ((K >= K_F5) and (K <= K_F8));
   if not IsStyle then
     if (Cur <> OldCur) or (K = 8) or (K = K_DEL) then UpdateTypeAttr;

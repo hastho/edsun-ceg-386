@@ -129,6 +129,7 @@ CONST
   K_ALTJ = 256 + 36;
   K_SF8  = 256 + 91;               { Shift+F8: format }
   K_ALTU = 256 + 22;  K_ALTK = 256 + 37;   { underline, strikethrough }
+  K_ALTP = 256 + 25;               { Alt+P: highlight }
   K_AF3  = 256 + 106;              { Alt+F3: Reveal Codes }
   K_AF1  = 256 + 104;              { Alt+F1: thesaurus }
   K_ALTT = 256 + 20;               { Alt+T: table row }
@@ -406,6 +407,8 @@ VAR
 FUNCTION IntStr(V : LongInt) : STRING;
 FUNCTION GetTicks : LongInt;
 FUNCTION HeapFree : LongInt;
+FUNCTION HeapFor(N : LongInt) : Boolean;
+FUNCTION HeapForAll(Total, Big : LongInt) : Boolean;
 FUNCTION UpStr(S : STRING) : STRING;
 PROCEDURE LeaveGraphics;
 PROCEDURE SetRamp;
@@ -472,6 +475,12 @@ FUNCTION MousePoll : Word;
 
 IMPLEMENTATION
 
+VAR
+  SetUse  : ARRAY[0..MAX_SETS - 1] OF LongInt;   { SetTick at last use }
+  SetTick : LongInt;
+
+FUNCTION SetDrop(Keep : Integer) : Boolean; FORWARD;
+
 
 { ===============================================================
   Helpers
@@ -499,6 +508,32 @@ BEGIN
   {$ELSE}
   HeapFree := MaxAvail;
   {$ENDIF}
+END;
+
+FUNCTION HeapTotal : LongInt;      { all free heap }
+BEGIN
+  {$IFDEF FRONTLINUX}
+  HeapTotal := 100000000;
+  {$ELSE}
+  HeapTotal := MemAvail;
+  {$ENDIF}
+END;
+
+{ Total bytes free, Big of them in one block?  When short, the glyph
+  sets kept in the heap (no EMS) are let go first: they are read
+  again when drawn.  The normal and the bar styles stay.  Never call
+  it while a glyph set is in use (only between keys). }
+FUNCTION HeapForAll(Total, Big : LongInt) : Boolean;
+BEGIN
+  if not GEms then
+    while ((HeapFree < Big + 64) or (HeapTotal < Total + 64)) and
+          SetDrop(-1) do;
+  HeapForAll := (HeapFree >= Big + 64) and (HeapTotal >= Total + 64);
+END;
+
+FUNCTION HeapFor(N : LongInt) : Boolean;     { N bytes in one block }
+BEGIN
+  HeapFor := HeapForAll(N, N);
 END;
 
 FUNCTION UpStr(S : STRING) : STRING;
@@ -582,11 +617,32 @@ VAR
 BEGIN
   D := SDLoad(SI);
   if AdvT[SI] = NIL then
-  begin
-    New(AdvT[SI]);
-    for C := 0 to NGLY - 1 do AdvT[SI]^[C] := PGlyphs(D)^[C].Adv;
-  end;
+    if (HeapFree < SizeOf(AdvT[SI]^)) and (AdvT[SetIdx[0]] <> NIL) then
+      AdvT[SI] := AdvT[SetIdx[0]]     { out of heap: the normal style's }
+    else
+    begin
+      New(AdvT[SI]);
+      for C := 0 to NGLY - 1 do AdvT[SI]^[C] := PGlyphs(D)^[C].Adv;
+    end;
   SD := D;
+END;
+
+{ let the heap set used longest ago go (not Keep, the normal or the
+  bar styles); False when there is none }
+FUNCTION SetDrop(Keep : Integer) : Boolean;
+VAR I, Old : Integer;
+BEGIN
+  Old := -1;
+  for I := 0 to NSets - 1 do
+    if (SetData[I] <> NIL) and (I <> Keep) and (I <> SetIdx[0]) and
+       (I <> UiSet) and (I <> UiBold) then
+      if (Old < 0) or (SetUse[I] < SetUse[Old]) then Old := I;
+  if Old >= 0 then
+  begin
+    FreeMem(SetData[Old], Hdr[Old].Size);
+    SetData[Old] := NIL;
+  end;
+  SetDrop := Old >= 0;
 END;
 
 FUNCTION SDLoad(SI : Integer) : PSetData;
@@ -621,8 +677,12 @@ BEGIN
     SDLoad := EmsPtr(0, O);
     Exit;
   end;
+  Inc(SetTick);  SetUse[SI] := SetTick;
   if SetData[SI] = NIL then
   begin
+    { short of heap: the sets used longest ago go (every caller draws
+      with a set before it asks for the next, so none is in use) }
+    while (HeapFree < Hdr[SI].Size + 2048) and SetDrop(SI) do;
     if HeapFree < Hdr[SI].Size + 2048 then
     begin
       Msg := 'Out of memory for this font style';
@@ -1741,5 +1801,7 @@ BEGIN
     if (Y >= 0) and (Y < SCR_H) then PutRow(Y, RowBuf);
 END;
 
-
+BEGIN
+  SetTick := 0;
+  FillChar(SetUse, SizeOf(SetUse), 0);
 END.

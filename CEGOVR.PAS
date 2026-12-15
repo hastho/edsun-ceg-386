@@ -1,10 +1,12 @@
 {===================================================================
   CEGOVR.PAS  --  CEGWRITE's overlays (TP6 only)
-  CEGMD (Markdown reading and writing) and CEGPRN (printing) are
-  overlaid: they share one buffer the size of the larger (about
-  16 KB) instead of 28 KB of code, loaded from CEGWRITE.OVR when
-  called.  Neither calls the other, so a document load or a print
-  job reads its unit once.  Disk only: OvrInitEMS would map pages
+  CEGMD (Markdown reading and writing), CEGPRN (printing) and
+  CEGGIF (the GIF reader) are overlaid: they share one buffer the
+  size of the largest (about 16 KB) instead of their code, loaded
+  from CEGWRITE.OVR when called.  CEGMD and CEGPRN never call each
+  other, so a document load or a print job reads its unit once;
+  CEGGIF stays loaded while an image loads, and CEGMD is read again
+  at most once per GIF it names.  Disk only: OvrInitEMS would map pages
   into the EMS frame that CEGEMS keeps its own mappings in.
   This unit comes first in CEGWRITE's USES: OvrInit must run before
   CEGPRN's initialisation (code in the overlay).  FPC: empty.

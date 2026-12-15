@@ -15,7 +15,9 @@
                     text with bold, italic or colour)
     **b** *i* ***bi***   bold, italic, both (_ and __ are read too)
     <span style="color:#aa0000">  one of the 16 VGA colours
-    ![](NAME.PGM)   a greyscale image
+    <mark>          highlighted: yellow, or <mark style="background:
+                    #55ff55"> green (the nearer of the two)
+    ![](NAME.GIF)   an image (GIF or PGM), shown in grey
   Read as well: setext headings (=== / ---), * + and 1) items,
   links as their text, &amp; &lt; &gt; &quot;
   &nbsp; &#NN;, UTF-8 punctuation and German umlauts as ASCII.
@@ -44,6 +46,9 @@ TYPE
 
 CONST
   ST_U = $10;  ST_S = $20;  ST_FREE = $FF;   { style slots, see MdSty }
+  ST_HL = $C0;  ST_HLSH = 6;       { the highlight: 0 none, 1 yellow, 2 green }
+  HL_N = 2;
+  HL_COL : ARRAY[1..HL_N] OF Byte = (14, 10);   { Yellow, LightGreen }
 
 VAR
   MdPalR, MdPalG, MdPalB : ARRAY[0..15] OF Byte;   { the 16 colours }
@@ -63,8 +68,8 @@ VAR
   MdGrey    : Boolean;              { colours printed as grey }
   MdNumPos, MdPaper : Integer;
   { the style slots: an attribute's low four bits pick one; each holds
-    a colour (bits 0..3) and underline / strikethrough, ST_FREE if
-    unused.  Reading Markdown fills them in order of use; a new
+    a colour (bits 0..3), underline / strikethrough and the highlight
+    (bits 6, 7), ST_FREE if unused.  Reading Markdown fills them in order of use; a new
     document has the 15 plain colours. }
   MdSty : ARRAY[0..15] OF Byte;
   MdHeader : STRING[60];
@@ -106,15 +111,15 @@ CONST
   MD_BUF  = 16384;                 { the file is read in pieces }
   MD_PUNCT : SET OF Char = ['!'..'/', ':'..'@', '['..'`', '{'..'~'];
   HEXD : STRING[16] = '0123456789abcdef';
-  CSS_N = 18;
+  CSS_N = 19;
   CSS_NAME : ARRAY[0..CSS_N - 1] OF STRING[8] = (
     'BLACK', 'WHITE', 'RED', 'GREEN', 'BLUE', 'YELLOW', 'CYAN', 'AQUA',
     'MAGENTA', 'FUCHSIA', 'GRAY', 'GREY', 'SILVER', 'MAROON', 'NAVY',
-    'TEAL', 'OLIVE', 'PURPLE');
+    'TEAL', 'OLIVE', 'PURPLE', 'LIME');
   CSS_RGB : ARRAY[0..CSS_N - 1] OF LongInt = (
     $000000, $FFFFFF, $FF0000, $008000, $0000FF, $FFFF00, $00FFFF,
     $00FFFF, $FF00FF, $FF00FF, $808080, $808080, $C0C0C0, $800000,
-    $000080, $008080, $808000, $800080);
+    $000080, $008080, $808000, $800080, $00FF00);
 
 FUNCTION UpStr(S : STRING) : STRING;
 VAR I : Integer;
@@ -219,6 +224,35 @@ BEGIN
   TagCol := R;
 END;
 
+{ the highlight of a <mark> tag: its style's background, the nearer
+  of the highlight colours; yellow without one }
+FUNCTION TagHl(S : STRING) : Byte;
+VAR
+  P, C, I, R : Integer;
+  D, BD : LongInt;
+BEGIN
+  TagHl := 1;
+  S := UpStr(S);
+  P := Pos('BACKGROUND', S);
+  if P = 0 then Exit;
+  S := Copy(S, P + 10, 255);
+  if Copy(S, 1, 6) = '-COLOR' then Delete(S, 1, 6);
+  C := TagCol('COLOR' + S);
+  if C < 0 then Exit;
+  R := 1;  BD := $7FFFFFFF;
+  for I := 1 to HL_N do
+  begin
+    D := Sqr(LongInt(MdPalR[C]) - MdPalR[HL_COL[I]]) +
+         Sqr(LongInt(MdPalG[C]) - MdPalG[HL_COL[I]]) +
+         Sqr(LongInt(MdPalB[C]) - MdPalB[HL_COL[I]]);
+    if D < BD then
+    begin
+      BD := D;  R := I;
+    end;
+  end;
+  TagHl := R;
+END;
+
 { ---- writing ---- }
 { the writer's state between parts }
 VAR
@@ -243,14 +277,15 @@ BEGIN
   MdSty[15] := ST_FREE;
 END;
 
-{ the slot holding colour Col with decoration Dec, or a free one made
-  so; -1 when all are taken }
+{ the slot holding colour Col with decoration Dec (underline,
+  strikethrough, highlight), or a free one made so; -1 when all are
+  taken }
 FUNCTION MdSlot(Col, Dec : Byte) : Integer;
 VAR
   I, F : Integer;
   V : Byte;
 BEGIN
-  V := (Col AND 15) OR (Dec AND (ST_U OR ST_S));
+  V := (Col AND 15) OR (Dec AND (ST_U OR ST_S OR ST_HL));
   F := -1;
   for I := 15 downto 0 do
     if MdSty[I] = V then F := I + 16;
@@ -533,8 +568,24 @@ VAR
     X, E, S0, S1, Y, Dot : Word;
     K : Word;
     Start, Mono : Boolean;
+    HlOpen : Byte;
+
+    { the highlight H from here: <mark> outside the other tags, so it
+      goes on across changes of style }
+    PROCEDURE Mark(H : Byte);
+    BEGIN
+      if H = HlOpen then Exit;
+      if HlOpen <> 0 then Str('</mark>');
+      case H of
+        1: Str('<mark>');
+        2: Str('<mark style="background:' + ColHex(HL_COL[2]) + '">');
+      end;
+      HlOpen := H;
+    END;
+
   BEGIN
     Mono := Cls = 3;
+    HlOpen := 0;
     Prefix;
     if Fmt AND F_KIND in [F_H3..F_H6] then
     else if Cls = 1 then Str('# ') else if Cls = 2 then Str('## ');
@@ -550,12 +601,14 @@ VAR
     begin
       if Txt^[X] = CH_IMG then
       begin
+        Mark(0);
         Str('![](' + ImgName(Att^[X]) + ')');
         Start := False;
         Inc(X);
       end
       else if (Txt^[X] = CH_TAB) and (Fmt AND F_KIND = F_TABLE) then
       begin
+        Mark(0);
         Str(' | ');
         Start := True;
         Inc(X);
@@ -566,7 +619,9 @@ VAR
         E := X;
         while (E < Q) and (Txt^[E] <> CH_IMG) and (Key(E) = K) and
               not ((Txt^[E] = CH_TAB) and (Fmt AND F_KIND = F_TABLE)) do Inc(E);
-        { spaces at the ends of a run go outside its marks }
+        { spaces at the ends of a run go outside its marks (a
+          highlight's, too, where it starts or ends) }
+        if (K SHR (8 + ST_HLSH)) AND 3 <> HlOpen then Mark(0);
         S0 := X;
         while (S0 < E) and (Txt^[S0] = ' ') do
         begin
@@ -577,6 +632,7 @@ VAR
         while (S1 > S0) and (Txt^[S1 - 1] = ' ') do Dec(S1);
         if S0 < S1 then
         begin
+          Mark((K SHR (8 + ST_HLSH)) AND 3);
           if (K SHR 8) AND 15 <> 0 then
             Str('<span style="color:' + ColHex((K SHR 8) AND 15) + '">');
           if K AND (ST_U SHL 8) <> 0 then Str('<u>');
@@ -597,6 +653,7 @@ VAR
         X := E;
       end;
     end;
+    Mark(0);
     if Fmt AND F_KIND = F_TABLE then Str(' |');
     NL;
   END;
@@ -727,6 +784,7 @@ PROCEDURE MdInline(B : PMdText; N : Word; VAR Cls : Integer);
 VAR
   I, J, K, T0, LinkB, LinkE, R : Word;
   Bold, Ital, Can0, Can1, HasLink, Cl, Und, Stk : Boolean;
+  Hl : Byte;
   Col : ARRAY[0..7] OF Byte;
   CN, Code, Vis, S, V : Integer;
   C, Pv, Nx : Char;
@@ -746,6 +804,7 @@ VAR
     D := 0;
     if Und then D := ST_U;
     if Stk then D := D OR ST_S;
+    D := D OR (Hl SHL ST_HLSH);
     Sl := MdSlot(Col[CN], D);
     if Sl < 0 then Sl := MdSlot(Col[CN], 0);
     if Sl < 0 then Sl := 0;
@@ -782,7 +841,7 @@ VAR
 BEGIN
   T0 := TLen;
   Bold := False;  Ital := False;  HasLink := False;
-  Und := False;  Stk := False;
+  Und := False;  Stk := False;  Hl := 0;
   Col[0] := 0;  CN := 0;  Code := 0;  Vis := 0;
   LinkB := 0;  LinkE := 0;
   I := 0;
@@ -890,6 +949,10 @@ BEGIN
             Inc(CN);
             Col[CN] := S;
           end;
+        end
+        else if (Nm = 'MARK') or (Copy(Nm, 1, 5) = 'MARK ') then
+        begin
+          if Cl then Hl := 0 else Hl := TagHl(Nm);
         end
         else if Copy(Nm, 1, 2) = 'BR' then Put(' ', False)
         else if (Nm = 'U') or (Nm = 'INS') then Und := not Cl

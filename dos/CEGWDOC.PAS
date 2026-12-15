@@ -17,7 +17,7 @@ USES
   {$ELSE}
   Crt, Dos,
   {$ENDIF}
-  CEGVID, CEGMD, CEGEMS, CEGPRN, CEGSPELL, CEGSTORE, CEGWBASE;
+  CEGVID, CEGMD, CEGEMS, CEGPRN, CEGSPELL, CEGSTORE, CEGWBASE, CEGGIF;
 
 
 FUNCTION LayoutLine(P : Word; VAR L : TLine) : Boolean;
@@ -66,6 +66,7 @@ PROCEDURE EnsureVisible;
 PROCEDURE WinSeek(A : LongInt);
 FUNCTION SegAt(S, J : Integer) : LongInt;
 FUNCTION MaxSegLen : Word;
+FUNCTION PartBufs(VAR TB : PTextBuf; VAR AB : PAttBuf; VAR ML : Word) : Boolean;
 FUNCTION DocParts : Integer;
 PROCEDURE DocPart(K : Integer; T : PTextBuf; A : PAttBuf; VAR PT : PTextBuf; VAR PA : PAttBuf; VAR N : Word);
 FUNCTION InsertAt(P : Word; VAR S; VAR A; N : Word) : Boolean;
@@ -78,11 +79,12 @@ FUNCTION ParaEnd(P : Word) : Word;
 PROCEDURE SetStyle(Cls : Byte);
 PROCEDURE ToggleBits(Bit : Byte);
 PROCEDURE NextColour;
+PROCEDURE NextMark;
 PROCEDURE CopySel;
 PROCEDURE Paste;
 FUNCTION ImgInUse(S : Integer) : Boolean;
 PROCEDURE FreeImg(S : Integer);
-FUNCTION LoadPGM(Name : STRING; S : Integer) : Boolean;
+FUNCTION LoadImage(Name : STRING; S : Integer) : Boolean;
 FUNCTION FreeSlot : Integer;
 PROCEDURE InsertImage(Name : STRING);
 FUNCTION IsCGW(Name : STRING) : Boolean;
@@ -125,6 +127,7 @@ PROCEDURE MdSettingsIn;
 PROCEDURE MdSettingsOut;
 FUNCTION StyCol(A : Byte) : Byte;
 FUNCTION StyDec(A : Byte) : Byte;
+FUNCTION StyHl(A : Byte) : Byte;
 PROCEDURE DecoPos(Pp, K : Integer; VAR T, H : Integer);
 FUNCTION LastVis(VAR L : TLine) : Word;
 PROCEDURE DecoCov(A : Byte; X0, X1, Base, Rows : Integer);
@@ -1230,7 +1233,17 @@ BEGIN
     end;
     if DcT = NIL then
     begin
-      GetMem(DcT, SEG_BYTES * 2);  GetMem(DcA, SEG_BYTES * 2);
+      { out of heap: as a failed read }
+      if HeapFree >= SEG_BYTES * 2 then GetMem(DcT, SEG_BYTES * 2);
+      if (DcT <> NIL) and (HeapFree < SEG_BYTES * 2) then
+      begin
+        FreeMem(DcT, SEG_BYTES * 2);  DcT := NIL;
+      end;
+      if DcT = NIL then
+      begin
+        A := 0;  DocCh := CH_PARA;  Exit;
+      end;
+      GetMem(DcA, SEG_BYTES * 2);
     end;
     DcLen := HeadS^[J].Len;
     if DcLen > SEG_BYTES * 2 then DcLen := SEG_BYTES * 2;
@@ -1301,6 +1314,13 @@ FUNCTION StyDec(A : Byte) : Byte;
 BEGIN
   if MdSty[A AND 15] = ST_FREE then StyDec := 0
   else StyDec := MdSty[A AND 15] AND (ST_U OR ST_S);
+END;
+
+{ the highlight of attribute A: 0 none, 1 yellow, 2 green (HL_COL) }
+FUNCTION StyHl(A : Byte) : Byte;
+BEGIN
+  if MdSty[A AND 15] = ST_FREE then StyHl := 0
+  else StyHl := MdSty[A AND 15] SHR ST_HLSH;
 END;
 
 { underline (K = 0) or strikethrough (1) of a font of Pp px: its top
@@ -1503,6 +1523,25 @@ BEGIN
   end;
 END;
 
+{ highlight H under columns X0..X1-1; where it starts on the page's
+  background, 3 px before them as well: the CEG's set-up pixels for
+  the first letter (BG, FG, a code, left of its ink) then fall on the
+  highlight, not as a stub of it on the page }
+PROCEDURE HlFill(X0, X1 : Integer; H : Byte);
+VAR X : Integer;
+BEGIN
+  if (X0 > 0) and (BgCol[X0 - 1] <> HL_COL[H]) then
+  begin
+    X := X0 - 1;
+    while (X >= X0 - 3) and (X >= PAGE_X0) and (BgCol[X] = PageBg[X]) do
+    begin
+      BgCol[X] := HL_COL[H];
+      Dec(X);
+    end;
+  end;
+  FillChar(BgCol[X0], X1 - X0, HL_COL[H]);
+END;
+
 PROCEDURE RenderLine(I, Y, Avail : Integer);
 VAR
   L : TLine;
@@ -1569,7 +1608,9 @@ BEGIN
       if X1 > X0 then
       begin
         if Sel and (P >= SA) and (P < SB) then
-          FillChar(BgCol[X0], X1 - X0, SEL_C);
+          FillChar(BgCol[X0], X1 - X0, SEL_C)
+        else if StyHl(A) <> 0 then
+          HlFill(X0, X1, StyHl(A));
         FillChar(FgCol[X0], X1 - X0, StyCol(A));
         if P < LV then DecoCov(A, X0, X1, L.Base, Rows);
         while (BI < NBad) and (P >= BadB[BI]) do Inc(BI);
@@ -1590,7 +1631,9 @@ BEGIN
       X1 := (Pen + Adv + 32) SHR 6;
       if X1 > PAGE_X1 then X1 := PAGE_X1;
       if Sel and (P >= SA) and (P < SB) and (X1 > X0) then
-        FillChar(BgCol[X0], X1 - X0, SEL_C);
+        FillChar(BgCol[X0], X1 - X0, SEL_C)
+      else if (StyHl(A) <> 0) and (X1 > X0) then
+        HlFill(X0, X1, StyHl(A));
       Pen := Pen + Adv;
     end
     else if (C = CH_PARA) and Sel and (P >= SA) and (P < SB) and
@@ -1675,6 +1718,8 @@ BEGIN
   if StyDec(CurAttr) AND ST_U <> 0 then R := R + ' Underline';
   if StyDec(CurAttr) AND ST_S <> 0 then R := R + ' Strike';
   R := R + ' ' + COL_NAME[StyCol(CurAttr)];
+  if StyHl(CurAttr) <> 0 then
+    R := R + ' on ' + COL_NAME[HL_COL[StyHl(CurAttr)]];
   ShowMs := False;
   {$IFDEF HARDWARE}
   ShowMs := not CegDumpOn and not ScriptOn;   { scripts compare bars }
@@ -1970,8 +2015,13 @@ VAR
     if (D0 AND 4 <> 0) and (D1 AND 4 = 0) then Emit('[und]', True, False);
     if (D0 AND 2 <> 0) and (D1 AND 2 = 0) then Emit('[ital]', True, False);
     if (D0 AND 1 <> 0) and (D1 AND 1 = 0) then Emit('[bold]', True, False);
+    if (StyHl(B0) <> 0) and (StyHl(A) <> StyHl(B0)) then
+      Emit('[mark]', True, False);
     C0 := StyCol(B0);  C1 := StyCol(A);
     if C1 <> C0 then Emit('[' + COL_NAME[C1] + ']', True, False);
+    if (StyHl(A) <> 0) and (StyHl(A) <> StyHl(B0)) then
+      if StyHl(A) = 1 then Emit('[Mark]', True, False)
+      else Emit('[Mark ' + COL_NAME[HL_COL[StyHl(A)]] + ']', True, False);
     if (D0 AND 1 = 0) and (D1 AND 1 <> 0) then Emit('[Bold]', True, False);
     if (D0 AND 2 = 0) and (D1 AND 2 <> 0) then Emit('[Ital]', True, False);
     if (D0 AND 4 = 0) and (D1 AND 4 <> 0) then Emit('[Und]', True, False);
@@ -2406,6 +2456,28 @@ BEGIN
   MaxSegLen := M;
 END;
 
+{ the two buffers DocPart copies a stored part into (none while the
+  document is all in the window); False, and none, when the heap is
+  short even after letting the glyph sets go }
+FUNCTION PartBufs(VAR TB : PTextBuf; VAR AB : PAttBuf; VAR ML : Word) : Boolean;
+BEGIN
+  TB := NIL;  AB := NIL;  ML := 0;
+  PartBufs := True;
+  if NHead + NTail = 0 then Exit;
+  ML := MaxSegLen;
+  if HeapFor(ML) then GetMem(TB, ML);
+  if TB <> NIL then
+    if HeapFor(ML) then GetMem(AB, ML)
+    else
+    begin
+      FreeMem(TB, ML);  TB := NIL;
+    end;
+  if AB = NIL then
+  begin
+    ML := 0;  PartBufs := False;
+  end;
+END;
+
 FUNCTION DocParts : Integer;
 BEGIN
   DocParts := NHead + 1 + NTail;
@@ -2766,15 +2838,17 @@ BEGIN
   StyFor := S;
 END;
 
-{ slot S changed: Op 0 to colour V, 1 decoration V on, 2 off }
+{ slot S changed: Op 0 to colour V, 1 decoration V on, 2 off, 3 to
+  highlight V }
 FUNCTION StyChanged(S : Integer; Op, V : Byte) : Integer;
 VAR C, D : Byte;
 BEGIN
-  C := StyCol(S);  D := StyDec(S);
+  C := StyCol(S);  D := StyDec(S) OR (StyHl(S) SHL ST_HLSH);
   case Op of
     0: C := V;
     1: D := D OR V;
     2: D := D AND NOT V;
+    3: D := (D AND NOT ST_HL) OR (V SHL ST_HLSH);
   end;
   StyChanged := StyFor(C, D);
 END;
@@ -2880,6 +2954,31 @@ BEGIN
     StyApply(0, 0, 0, C);
   end;
   if Msg = '' then Msg := COL_NAME[C];
+END;
+
+{ Alt+P: the highlighter, none -> yellow -> green -> none, for the
+  selection (as its first letter has it) or the typing style }
+PROCEDURE NextMark;
+VAR
+  A, B, P : Word;
+  H : Byte;
+BEGIN
+  if HasSel then
+  begin
+    SelRange(A, B);
+    P := A;
+    while (P < B - 1) and (Txt^[P] <= ' ') do Inc(P);
+    H := (StyHl(Att^[P]) + 1) MOD (HL_N + 1);
+  end
+  else
+  begin
+    A := 0;  B := 0;
+    H := (StyHl(CurAttr) + 1) MOD (HL_N + 1);
+  end;
+  StyApply(A, B, 3, H);
+  if Msg = '' then
+    if H = 0 then Msg := 'Highlight off'
+    else Msg := 'Highlight ' + COL_NAME[HL_COL[H]] + '  (Alt+P: next)';
 END;
 
 PROCEDURE CopySel;
@@ -3224,19 +3323,24 @@ BEGIN
 END;
 
 
-{ read a binary PGM, shrink it by a whole factor if needed, encode
-  every row once (grey ramp in entries 16..190) }
-FUNCTION LoadPGM(Name : STRING; S : Integer) : Boolean;
+{ read a GIF (CEGGIF) or a binary PGM, shrink it to the text width
+  and IMG_MAXH (each pixel the mean of the source pixels it covers),
+  encode every row once (grey ramp in entries 16..190) }
+FUNCTION LoadImage(Name : STRING; S : Integer) : Boolean;
+TYPE
+  TSums = ARRAY[0..1023] OF LongInt;   { the text width at most }
+  TEnds = ARRAY[0..1023] OF Word;
 VAR
   F : FILE;
-  W, H, MaxV, Fct, OW, OH, X, Y, I, J : Word;
-  Sum : LongInt;
+  W, H, MaxV, OW, OH, X, Y, SY, OX, Got, EH, RPP : Word;
+  SEnd, N : LongInt;
   Buf : PSetData;
+  Sums : ^TSums;
+  Ends : ^TEnds;
   Tok : STRING;
   Row : TCegRow;
   Ch : Char;
-  Got, EH, RPP : Word;
-  Ok : Boolean;
+  Gif, Ok : Boolean;
 
   FUNCTION NextTok : STRING;
   VAR T : STRING;
@@ -3264,8 +3368,14 @@ VAR
     Num := V;
   END;
 
+  PROCEDURE Quit(E : STRING);
+  BEGIN
+    if Gif then GifClose else Close(F);
+    Msg := E;
+  END;
+
 BEGIN
-  LoadPGM := False;
+  LoadImage := False;
   Assign(F, Name);
   {$I-}
   Reset(F, 1);
@@ -3276,62 +3386,121 @@ BEGIN
     Exit;
   end;
   Tok := NextTok;
-  W := Num(NextTok);  H := Num(NextTok);  MaxV := Num(NextTok);
-  if (Tok <> 'P5') or (W = 0) or (H = 0) or (MaxV = 0) or (MaxV > 255) then
+  Gif := Copy(Tok, 1, 3) = 'GIF';
+  if Gif then
   begin
     Close(F);
-    Msg := Name + ' is not an 8-bit binary PGM';
-    Exit;
+    if not GifOpen(Name, W, H) then
+    begin
+      Msg := GifErr;
+      Exit;
+    end;
+    MaxV := 255;
+  end
+  else
+  begin
+    W := Num(NextTok);  H := Num(NextTok);  MaxV := Num(NextTok);
+    if (Tok <> 'P5') or (W = 0) or (H = 0) or (MaxV = 0) or (MaxV > 255) or
+       (W > 65520) then
+    begin
+      Quit(Name + ' is neither a GIF nor an 8-bit binary PGM');
+      Exit;
+    end;
   end;
-  { in EMS up to 512 x 400, in the heap up to 64,000 pixels }
+  { in EMS up to the text width x IMG_MAXH, in the heap up to
+    IMG_MAXPIX pixels }
   FreeImg(S);
   EH := 0;
-  Fct := 1;
-  while (W DIV Fct > TXT_W) or (H DIV Fct > IMG_MAXH) do Inc(Fct);
-  OW := W DIV Fct;  OH := H DIV Fct;
+  OW := W;  OH := H;
+  if OW > TXT_W then
+  begin
+    OW := TXT_W;
+    OH := LongInt(H) * OW DIV W;
+  end;
+  if OH > IMG_MAXH then
+  begin
+    OH := IMG_MAXH;
+    OW := LongInt(W) * OH DIV H;
+  end;
+  if OW = 0 then OW := 1;
+  if OH = 0 then OH := 1;
   RPP := EMS_PAGE DIV OW;
   if UseEms and EmsOk then
     if not EmsAlloc((OH + RPP - 1) DIV RPP, EH) then EH := 0;
   if EH = 0 then
-    while LongInt(W DIV Fct) * (H DIV Fct) > IMG_MAXPIX do Inc(Fct);
-  OW := W DIV Fct;  OH := H DIV Fct;
-  Ok := LongInt(W) * Fct <= 65520;
-  if Ok then
-    if EH = 0 then
-      Ok := HeapFree > LongInt(W) * Fct + LongInt(OW) * OH + 1024
-    else
-      Ok := HeapFree > LongInt(W) * Fct + 1024;
+    while LongInt(OW) * OH > IMG_MAXPIX do
+    begin
+      Dec(OW);
+      OH := LongInt(H) * OW DIV W;
+      if OH = 0 then OH := 1;
+    end;
+  N := LongInt(W) + 6 * OW;
+  if EH = 0 then Ok := HeapForAll(N + LongInt(OW) * OH, LongInt(OW) * OH)
+  else Ok := HeapForAll(N, W);
   if not Ok then
   begin
     if EH <> 0 then EmsFree(EH);
-    Close(F);
-    Msg := Name + ': too large for memory';
+    Quit(Name + ': too large for memory');
     Exit;
   end;
-  GetMem(Buf, W * Fct);
+  GetMem(Buf, W);
+  GetMem(Sums, OW * 4);
+  GetMem(Ends, OW * 2);
+  { output column X takes source columns up to Ends^[X] - 1 }
+  for X := 0 to OW - 1 do
+    Ends^[X] := (LongInt(X + 1) * W + OW - 1) DIV OW;
   Img[S].EH := EH;  Img[S].RPP := RPP;  Img[S].W := OW;
   if EH = 0 then GetMem(Img[S].Enc, LongInt(OW) * OH);
+  SY := 0;
   for Y := 0 to OH - 1 do
   begin
-    BlockRead(F, Buf^, W * Fct, Got);
-    for X := 0 to OW - 1 do
+    FillChar(Sums^, OW * 4, 0);
+    SEnd := (LongInt(Y + 1) * H + OH - 1) DIV OH;
+    N := SEnd - SY;
+    while SY < SEnd do
     begin
-      Sum := 0;
-      for J := 0 to Fct - 1 do
-        for I := 0 to Fct - 1 do
-          Sum := Sum + Buf^[J * W + X * Fct + I];
-      PosRow^[X] := (Sum / (Fct * Fct)) * 255.0 / MaxV * CEG_RAMP_LAST / 255.0;
+      if Gif then GifRow(Buf^)
+      else BlockRead(F, Buf^, W, Got);
+      OX := 0;
+      for X := 0 to W - 1 do
+      begin
+        if X = Ends^[OX] then Inc(OX);
+        Inc(Sums^[OX], Buf^[X]);
+      end;
+      Inc(SY);
+    end;
+    SY := SEnd;
+    X := 0;
+    for OX := 0 to OW - 1 do
+    begin
+      PosRow^[OX] := (Sums^[OX] / (N * (Ends^[OX] - X))) * 255.0 / MaxV *
+                     CEG_RAMP_LAST / 255.0;
+      X := Ends^[OX];
     end;
     CegEncodeRange(PosRow^, Row, 0, OW - 1);
     Move(Row, ImgRow(S, Y)^, OW);
     Progress('Reading ' + Name, Y + 1, OH);
   end;
-  FreeMem(Buf, W * Fct);
-  Close(F);
+  FreeMem(Ends, OW * 2);
+  FreeMem(Sums, OW * 4);
+  FreeMem(Buf, W);
+  if Gif then GifClose else Close(F);
   Img[S].Used := True;
   Img[S].W := OW;  Img[S].H := OH;
   Img[S].Name := Name;
-  LoadPGM := True;
+  LoadImage := True;
+END;
+
+{ the slot that already holds this file, or -1: an image used twice
+  is read, encoded, kept and saved only once }
+FUNCTION SlotOf(Name : STRING) : Integer;
+VAR S, R : Integer;
+BEGIN
+  R := -1;
+  Name := UpStr(Name);
+  for S := MAX_IMG - 1 downto 0 do
+    if Img[S].Used and (UpStr(Img[S].Name) = Name) then R := S;
+  SlotOf := R;
 END;
 
 FUNCTION FreeSlot : Integer;
@@ -3357,13 +3526,17 @@ VAR
   A : ARRAY[0..2] OF Byte;
   N : Word;
 BEGIN
-  S := FreeSlot;
+  S := SlotOf(Name);
   if S < 0 then
   begin
-    Msg := 'All ' + IntStr(MAX_IMG) + ' image slots are in use';
-    Exit;
+    S := FreeSlot;
+    if S < 0 then
+    begin
+      Msg := 'All ' + IntStr(MAX_IMG) + ' image slots are in use';
+      Exit;
+    end;
+    if not LoadImage(Name, S) then Exit;
   end;
-  if not LoadPGM(Name, S) then Exit;
   DeleteSel;
   N := 0;
   if (Cur > 0) and (Txt^[Cur - 1] <> CH_PARA) then
@@ -3394,11 +3567,14 @@ END;
 FUNCTION MdLoadImage(Name : STRING) : Integer;
 VAR S, R : Integer;
 BEGIN
-  R := -1;
-  for S := MAX_IMG - 1 downto 0 do
-    if not Img[S].Used then R := S;
-  if R >= 0 then
-    if not LoadPGM(Name, R) then R := -1;
+  R := SlotOf(Name);
+  if R < 0 then
+  begin
+    for S := MAX_IMG - 1 downto 0 do
+      if not Img[S].Used then R := S;
+    if R >= 0 then
+      if not LoadImage(Name, R) then R := -1;
+  end;
   MdLoadImage := R;
 END;
 
@@ -3439,8 +3615,16 @@ VAR
   AB, PA : PAttBuf;
   DL : LongInt;
   W : Word;
+  Row : TCegRow;
 BEGIN
   SaveDoc := False;
+  { the parts in the store come out through two buffers: get them
+    before the old file is overwritten }
+  if not PartBufs(TB, AB, ML) then
+  begin
+    Msg := 'Not enough memory to save ' + Name;
+    Exit;
+  end;
   Assign(F, Name);
   {$I-}
   Rewrite(F, 1);
@@ -3448,22 +3632,21 @@ BEGIN
   if IOResult <> 0 then
   begin
     Msg := 'Cannot write ' + Name;
+    if ML > 0 then
+    begin
+      FreeMem(TB, ML);  FreeMem(AB, ML);
+    end;
     Exit;
   end;
   if IsCGW(Name) then
   begin
-    { CGW2: the length, all the text, all the attributes, the image
-      names, the style slots, the page settings }
-    Magic := 'CGW2';
+    { CGW3: the length, all the text, all the attributes, the image
+      names, the style slots, the page settings, then every image
+      encoded (width, height, rows), so opening needs no PGM }
+    Magic := 'CGW3';
     BlockWrite(F, Magic, 4);
     DL := DocLen;
     BlockWrite(F, DL, 4);
-    TB := NIL;  AB := NIL;  ML := 0;
-    if NHead + NTail > 0 then
-    begin
-      ML := MaxSegLen;
-      GetMem(TB, ML);  GetMem(AB, ML);
-    end;
     for S := 0 to 1 do
       for K := 0 to DocParts - 1 do
       begin
@@ -3471,10 +3654,6 @@ BEGIN
         if NP > 0 then
           if S = 0 then BlockWrite(F, PT^, NP) else BlockWrite(F, PA^, NP);
       end;
-    if ML > 0 then
-    begin
-      FreeMem(TB, ML);  FreeMem(AB, ML);
-    end;
     for S := 0 to MAX_IMG - 1 do
     begin
       FillChar(N, SizeOf(N), 0);
@@ -3494,16 +3673,24 @@ BEGIN
     end;
     N := MdHeader;
     BlockWrite(F, N, 80);
+    for S := 0 to MAX_IMG - 1 do
+      if Img[S].Used and ImgInUse(S) then
+      begin
+        BlockWrite(F, Img[S].W, 2);  BlockWrite(F, Img[S].H, 2);
+        for K := 0 to Img[S].H - 1 do
+        begin
+          Move(ImgRow(S, K)^, Row, Img[S].W);
+          BlockWrite(F, Row, Img[S].W);
+        end;
+      end
+      else
+      begin
+        W := 0;  BlockWrite(F, W, 2);  BlockWrite(F, W, 2);
+      end;
   end
   else
   begin
     { the document part by part (only the window, if it is all) }
-    TB := NIL;  AB := NIL;  ML := 0;
-    if NHead + NTail > 0 then
-    begin
-      ML := MaxSegLen;
-      GetMem(TB, ML);  GetMem(AB, ML);
-    end;
     for K := 0 to DocParts - 1 do
     begin
       DocPart(K, TB, AB, PT, PA, NP);
@@ -3542,10 +3729,10 @@ BEGIN
           else if PT^[P] <> CH_IMG then
             BlockWrite(F, PT^[P], 1);
     end;
-    if ML > 0 then
-    begin
-      FreeMem(TB, ML);  FreeMem(AB, ML);
-    end;
+  end;
+  if ML > 0 then
+  begin
+    FreeMem(TB, ML);  FreeMem(AB, ML);
   end;
   Close(F);
   DocName := Name;
@@ -3554,16 +3741,59 @@ BEGIN
   SaveDoc := True;
 END;
 
-{ the rest of a CGW2 file (after its magic): first the end of the
-  file (images, style slots, page settings: a spill needs the image
-  heights and the page), then the text into the window, spilling to
-  the store as it grows }
-PROCEDURE LoadCgw2(VAR F : FILE);
+{ an image stored in a CGW3 file: W x H encoded rows into slot S,
+  in EMS or the heap as LoadImage would put them; False (and the rows
+  skipped) when there is no room or the file is cut short }
+FUNCTION ImgFromFile(VAR F : FILE; S : Integer; W, H : Word;
+                     Name : STRING) : Boolean;
+VAR
+  EH, RPP, Y, Got : Word;
+  Ok : Boolean;
+  Row : TCegRow;
+BEGIN
+  ImgFromFile := False;
+  FreeImg(S);
+  Ok := (W <= TXT_W) and (H <= IMG_MAXH);
+  EH := 0;  RPP := 1;
+  if Ok then
+  begin
+    RPP := EMS_PAGE DIV W;
+    if UseEms and EmsOk then
+      if not EmsAlloc((H + RPP - 1) DIV RPP, EH) then EH := 0;
+    if EH = 0 then
+      Ok := (LongInt(W) * H <= IMG_MAXPIX) and
+            (HeapFree > LongInt(W) * H + 1024);
+  end;
+  if not Ok then
+  begin
+    Seek(F, FilePos(F) + LongInt(W) * H);
+    Exit;
+  end;
+  Img[S].EH := EH;  Img[S].RPP := RPP;  Img[S].W := W;
+  if EH = 0 then GetMem(Img[S].Enc, LongInt(W) * H);
+  Img[S].Used := True;  Img[S].H := H;  Img[S].Name := Name;
+  Y := 0;  Got := W;
+  while (Y < H) and (Got = W) do
+  begin
+    BlockRead(F, Row, W, Got);
+    Move(Row, ImgRow(S, Y)^, W);
+    Inc(Y);
+  end;
+  if Got <> W then FreeImg(S) else ImgFromFile := True;
+END;
+
+{ the rest of a CGW2/CGW3 file (after its magic): first the end of
+  the file (images, style slots, page settings: a spill needs the
+  image heights and the page), then the text into the window,
+  spilling to the store as it grows.  CGW2 names the images (read
+  from their PGM files), CGW3 also holds them encoded. }
+PROCEDURE LoadCgw2(VAR F : FILE; V3 : Boolean);
 VAR
   DL, Pos, Tail : LongInt;
   N : STRING[79];
+  Names : ARRAY[0..MAX_IMG - 1] OF STRING[79];
   S : Integer;
-  W, Got, K : Word;
+  W, H, Got, K : Word;
   Bad : Boolean;
 BEGIN
   BlockRead(F, DL, 4, Got);
@@ -3584,9 +3814,8 @@ BEGIN
   Bad := False;
   for S := 0 to MAX_IMG - 1 do
   begin
-    BlockRead(F, N, 80, Got);
-    if (Got = 80) and (N <> '') then
-      if not LoadPGM(N, S) then Bad := True;
+    BlockRead(F, Names[S], 80, Got);
+    if Got <> 80 then Names[S] := '';
   end;
   BlockRead(F, MdSty, 16, Got);
   BlockRead(F, W, 2, Got);
@@ -3600,6 +3829,24 @@ BEGIN
     BlockRead(F, W, 2, Got);  MdMargin[S] := Integer(W);
   end;
   BlockRead(F, N, 80, Got);  MdHeader := N;
+  for S := 0 to MAX_IMG - 1 do
+  begin
+    W := 0;  H := 0;
+    if V3 then
+    begin
+      BlockRead(F, W, 2, Got);
+      if Got = 2 then BlockRead(F, H, 2, Got);
+      if Got <> 2 then
+      begin
+        W := 0;  H := 0;
+      end;
+    end;
+    { an image that does not fit as it is: read its PGM again }
+    if (W = 0) or (H = 0) or not ImgFromFile(F, S, W, H, Names[S]) then
+      if Names[S] <> '' then
+        if not LoadImage(Names[S], S) then Bad := True;
+  end;
+  Msg := '';                       { a missing image does not stop the text }
   MdSettingsIn;
   Pos := 0;
   while (Pos < DL) and (Msg = '') do
@@ -3645,15 +3892,16 @@ BEGIN
     Exit;
   end;
   NewDoc;
+  if HeapFor(32768) then;          { room to read: the glyph sets come back }
   MdSettingsOut;                   { a spill reads the page from these }
   if IsCGW(Name) then
   begin
     BlockRead(F, Magic, 4, Got);
     L := 0;
     if Magic[3] = '1' then BlockRead(F, L, 2, Got);
-    if (Magic[0] = 'C') and (Magic[3] = '2') then
+    if (Magic[0] = 'C') and ((Magic[3] = '2') or (Magic[3] = '3')) then
     begin
-      LoadCgw2(F);
+      LoadCgw2(F, Magic[3] = '3');
       Close(F);
       if Msg = '' then Msg := 'Opened ' + Name;
     end
@@ -3678,7 +3926,7 @@ BEGIN
       begin
         BlockRead(F, N, 80, Got);
         if (Got = 80) and (N <> '') then
-          if not LoadPGM(N, S) then Bad := True;
+          if not LoadImage(N, S) then Bad := True;
       end;
       BlockRead(F, Magic, 4, Got);
       if (Got = 4) and (Magic[0] = 'S') and (Magic[3] = '1') then
@@ -3710,37 +3958,47 @@ BEGIN
   begin
     { plain text: CR LF / LF -> paragraph, TAB -> 4 spaces }
     TLen := 0;
-    GetMem(RB, 2048);
-    BP := 0;  Got := 0;
-    repeat
-      if BP >= Got then
-      begin
-        BlockRead(F, RB^, 2048, Got);
-        BP := 0;
-      end;
-      if BP < Got then
-      begin
-        Ch := Chr(RB^[BP]);  Inc(BP);
-        if Ch = #10 then Ch := CH_PARA
-        else if Ch = #13 then Ch := #0
-        else if Ch = #9 then Ch := CH_TAB
-        else if Ch >= #128 then
+    if HeapFree < 2048 + 1024 then Got := 0
+    else
+    begin
+      GetMem(RB, 2048);
+      Got := 1;
+    end;
+    BP := 0;
+    if Got > 0 then
+    begin
+      Got := 0;
+      repeat
+        if BP >= Got then
         begin
-          Ch := DosToL1[Ch];           { the DOS code page }
-          if Ch = #0 then Ch := '?';
-        end
-        else if Ch < ' ' then Ch := '?';
-        if (Ch <> #0) and (TLen < MAX_TEXT) then
-        begin
-          Txt^[TLen] := Ch;  Att^[TLen] := 0;  Inc(TLen);
-          if (Ch = CH_PARA) and WinOk and (TLen > WIN_HIGH) then
-            WinSpill(TLen);
+          BlockRead(F, RB^, 2048, Got);
+          BP := 0;
         end;
-      end;
-    until Got = 0;
-    FreeMem(RB, 2048);
+        if BP < Got then
+        begin
+          Ch := Chr(RB^[BP]);  Inc(BP);
+          if Ch = #10 then Ch := CH_PARA
+          else if Ch = #13 then Ch := #0
+          else if Ch = #9 then Ch := CH_TAB
+          else if Ch >= #128 then
+          begin
+            Ch := DosToL1[Ch];           { the DOS code page }
+            if Ch = #0 then Ch := '?';
+          end
+          else if Ch < ' ' then Ch := '?';
+          if (Ch <> #0) and (TLen < MAX_TEXT) then
+          begin
+            Txt^[TLen] := Ch;  Att^[TLen] := 0;  Inc(TLen);
+            if (Ch = CH_PARA) and WinOk and (TLen > WIN_HIGH) then
+              WinSpill(TLen);
+          end;
+        end;
+      until Got = 0;
+      FreeMem(RB, 2048);
+      Msg := 'Opened ' + Name + ' as plain text';
+    end
+    else Msg := 'Not enough memory to read ' + Name;
     Close(F);
-    Msg := 'Opened ' + Name + ' as plain text';
   end;
   DocName := Name;
   LayoutAll;

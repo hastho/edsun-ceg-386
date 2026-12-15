@@ -83,6 +83,7 @@ dos/BIG.MD
 
 # TSTWRITE.BAT: generated image, and what a test run writes into dos/TST
 dos/TST/BIG.PGM
+dos/TST/*.GIF
 dos/TST/*.TXT
 dos/TST/*.PCL
 dos/TST/*.PS

@@ -235,10 +235,11 @@ without any surviving copy of the original Panacea DLD to reference.
 | `SCROLLT.PAS` | Mode X hardware scroll test: pre-encoded landscape, left-edge fix, split-screen status |
 | `HELIT.PAS` | Helicopter sprite over the hardware-scrolled CEG landscape (heli-rescue groundwork) |
 | `CEGTX640.PAS` | Hinted anti-aliased text at 640×480×256: 16 colours, any pair per word, 32-step Mode D blends |
-| `CEGWRITE.PAS` | Word processor at 640×480: hinted anti-aliased text in 4 styles × bold/italic × 16 colours, greyscale images, assembly inner loops |
+| `CEGWRITE.PAS` | Word processor at 640×480: hinted anti-aliased text in 4 styles × bold/italic × 16 colours, GIF and PGM images in grey, assembly inner loops |
 | `CEGWBASE.PAS`, `CEGWDOC.PAS`, `CEGWDEF.INC` | CEGWRITE's screen, glyph sets and keys; its document, layout, pages and files (units: TP6 gives each unit a 64 KB code segment) |
 | `CEGVID.PAS` | CEGWRITE's video unit: the CEG mode, row encoder and VRAM access |
-| `CEGOVR.PAS` | CEGWRITE's overlays: CEGMD and CEGPRN loaded from `CEGWRITE.OVR` (unit, TP only) |
+| `CEGGIF.PAS` | CEGWRITE's GIF reader: LZW decoding row by row, colours as greys (unit) |
+| `CEGOVR.PAS` | CEGWRITE's overlays: CEGMD, CEGPRN and CEGGIF loaded from `CEGWRITE.OVR` (unit, TP only) |
 | `CEGMD.PAS` | CEGWRITE's document format, a Markdown subset (unit) |
 | `CEGEMS.PAS` | LIM EMS for CEGWRITE: glyph sets and images in expanded memory (unit) |
 | `CEGSTORE.PAS` | Two stacks in EMS 4.0 for the text before and after CEGWRITE's window (unit) |
@@ -457,12 +458,28 @@ ASCII and 32 Latin-1 letters: ÄÖÜäöüß, éèêëàâçîïôûùñ ÉÀ á
 loads a set when its style is first used. Encoding: one `[BG][FG] 223` set-up
 before each run, a `223` pad after it, coverage through the measured code
 curve. Text colour and background are kept per column, so a row splits into
-segments of one colour pair (page, selection, coloured words); runs never cross
-a segment boundary.
+segments of one colour pair (page, selection, highlights, coloured words);
+runs never cross a segment boundary.
 
 **Editing.** Word wrap; selection with Shift and the arrows, or Alt+M; cut,
 copy and paste; F5–F8 set the style of a paragraph; Alt+B, Alt+I and Alt+C set
 bold, italic and colour for the selection or for the next characters typed.
+Alt+P highlights them, yellow, then green, then off.
+
+**Highlights.** A highlight is a background colour per character, light
+yellow or light green. Light cyan stays the selection's colour and light
+grey is kept for table rows. Highlights take no memory per character: the
+two highlight bits sit in the 16 style slots beside colour, underline and
+strikethrough, so one document can use 16 combinations of the three. Drawing
+costs the same as a selection, one more colour pair segment per highlight.
+They show what CEG can do and a palette cannot: any of the 16 text colours
+on either highlight, each with 32 blend steps, would need a palette ramp
+per pair. A highlight starts 3 px before its first letter where page
+background is there. Otherwise the CEG's set-up pixels for that letter
+(`[BG][FG] 223`, left of its ink) would show as a stub of highlight on the
+page. Printed, a highlight is a shaded box the height of the line, under
+the text (PCL, PostScript and 9-pin): 10 % for yellow, 20 % for green.
+Reveal Codes shows `[Mark]` … `[mark]`.
 The single status bar is laid out like WordPerfect's. On the left are the
 file name, F1 for help, then a message or the keys that fit the situation
 (selection, mark mode, cursor on an image, plain typing), as many as fit.
@@ -595,8 +612,9 @@ open. The subset written:
 | Mono paragraph | lines of a ```` ``` ```` fence; mono with bold, italic or colour is written as a paragraph of `` `code` `` spans |
 | Bold, italic, both | `**…**`, `*…*`, `***…***` |
 | Colour | `<span style="color:#a80000">…</span>` (the VGA palette value) |
-| Image | `![](SPHERES.PGM)` |
+| Image | `![](PICTURE.GIF)`, `![](SPHERES.PGM)` (the file is only read, never written) |
 | Underline, strikethrough | `<u>…</u>`, `~~…~~` |
+| Highlight | `<mark>…</mark>` (yellow), `<mark style="background:#54ff54">…</mark>` (green); outside the other tags, so it goes on across changes of style. Read: any `background` colour, as the nearer of the two |
 | Lists, quotes | `- `, `1. `, level 2 indented under the marker above; `> `, `> > ` |
 | Rule, table | `---`; GFM rows `\| a \| b \|` with the `\| --- \|` line |
 | Tab | `&#9;` |
@@ -633,7 +651,7 @@ Each image gets its own handle, with rows laid out so that none crosses
 a page, and is read row by row through physical page 3. With EMS an
 image can be 512×400 and there are 8 image slots. Without EMS (or with
 `E` on the command line) everything goes into the heap as before:
-images up to 64,000 pixels, shrunk by whole factors. Handles are freed
+images up to 64,000 pixels, shrunk to fit. Handles are freed
 at exit, even after a run-time error (`CEGEMS.PAS`). In DOSBox-X the
 free heap grows from 226 to 326 KB.
 
@@ -643,9 +661,25 @@ DOSBox-X, so the DOS tests run after `Z:\DOS\LOADFIX -44`. CEGMD and CEGPRN
 are TP overlays (`CEGOVR.PAS`): they share a 16 KB buffer instead of 28 KB of
 code and come from `CEGWRITE.OVR` when called, which gives 8.6 KB of heap.
 Neither calls the other, so loading a document or printing reads its unit
-once. The overlays come from disk, not EMS: `OvrInitEMS` would map pages into
+once. The GIF reader (`CEGGIF.PAS`) is a third overlay in the same buffer,
+so its code costs no heap. The overlays come from disk, not EMS: `OvrInitEMS` would map pages into
 the frame that CEGEMS keeps its own mappings in. When the heap is short the
 Markdown reader takes smaller buffers.
+
+Running out of heap is never fatal. Without EMS the glyph sets live in the
+heap and the ones used longest ago are let go when another set or a work
+buffer needs the room; they are read again from `CEGWRITE.FNT` when drawn.
+Saving, the word count, the preview and printing check for their buffers
+first and otherwise say "Not enough memory to ...", with the document left
+as it was (a save that cannot get its buffers does not touch the old file).
+An image that does not fit is left out with "Some images are missing", and
+the rest of the document still opens. The print preview sizes its two page
+bands to the tallest line on the pages shown, not to the tallest possible
+line, which saves about 30 KB. At the 386's memory size every test also runs
+without EMS (`E`) without a run-time error, and every Markdown round trip
+stays equal. Without EMS the screen checks (incremental drawing against a
+full redraw) still differ, even with memory to spare and in older builds
+too: an open issue of the no-EMS mode, not of memory.
 
 **Long documents.** The heap holds a window of about 24,000 characters and
 2,200 lines. With an EMS 4.0 driver the text before and after the window
@@ -667,17 +701,29 @@ checks each of these EMS calls on its own. Ctrl+Home and Ctrl+End, F10, the prin
 printing walk the whole document. The preview and printing count the pages
 after the window from the stored heights. Loading spills to EMS as it reads,
 and saving writes the parts in order (`MdWritePart`). The `.CGW` format
-(CGW2) holds the whole document too. Ctrl+A on a long document applies
+(CGW3) holds the whole document too, and its images already encoded:
+opening one needs no PGM files and skips the encoder, which takes about
+11 s for the 320x200 `SPHERES.PGM` on the 386. Older CGW2 files, which
+only name their images, still open. Ctrl+A on a long document applies
 bold, italic, underline, strikethrough, a colour or a paragraph style
 window by window, or deletes it all; cut and copy stay limited to the
 window. Without EMS 4.0, with `E`, or with `W`, the two stacks go to two
 swap files (`CEGWRITE.SW0`, `.SW1`) instead.
 
-**Greyscale images.** F4 inserts an 8-bit binary PGM. Palette entries 16–190
+**Images.** F4 inserts a GIF (87a or 89a, interlaced or not; the first image
+of the file) or an 8-bit binary PGM. A GIF's colours become their luminance
+and its transparent colour white. `CEGGIF.PAS` decodes the LZW data row by
+row with 16.6 KB of tables; an interlaced GIF is first unpacked into a
+temporary file (`CEGWGIF.TMP` in `TEMP`, or the current directory, width ×
+height bytes). The document only names the file, so a Markdown document
+with GIFs, for a web page or a blog, comes back out with the same
+references and the GIFs untouched. Palette entries 16–190
 hold a grey ramp, and `CegEncodeRange` (CEGRASTR) writes each image row once,
 at load time, as runs of two neighbouring ramp entries plus blend codes. Lines
-then copy the cached rows. Images up to 512×400 and 64,000 bytes; larger files
-are reduced by whole factors as they load. `MKIMAGE.PY` ray traces the sample
+then copy the cached rows. Images are at most the text width (512 pixels
+at the default margins) and 400 rows, 64,000 pixels without EMS; a larger
+file shrinks to fit as it loads, each pixel the mean of the source pixels
+it covers, so a 640-pixel-wide GIF shows 512 wide. `MKIMAGE.PY` ray traces the sample
 `SPHERES.PGM` (320×200). The card shows mid greys brighter than the preview,
 so on DOS the ramp is bent by an exponent: 1.6 by default (it looked best on the 386's CRT), Alt+G cycles
 1.0 / 1.3 / 1.6 / 2.0, and `G0`–`G3` on the command line picks one. Black,
@@ -781,17 +827,25 @@ justified, hyphenated document with `S=DE_DE.DCT` and replaces a word from
 the thesaurus. All runs are byte-identical between the preview and DOS,
 the DOS runs under LOADFIX with the 386's memory.
 
-**All tests on the 386: `dos/TSTWRITE.BAT`.** It runs all 35 test scripts
+**All tests on the 386: `dos/TSTWRITE.BAT`.** It runs all 37 test scripts
 in one go, from the CEGWRITE directory. The scripts and documents are in
-`dos/TST/`; `make dos/BIG.MD dos/TST/BIG.PGM` writes the two generated
-inputs. The tests run inside `TST` and print to files only. The report
+`dos/TST/`; `make dos/BIG.MD dos/TST/BIG.PGM dos/TST/SPH.GIF` writes the
+generated inputs (`MKGIF.PY` writes the three GIFs of `GIF.MD`: 256 greys
+plain and interlaced, and 16 colours 640 wide with a transparent colour).
+`HL.MD` tests highlights: Alt+P on a selection and while typing, undo and
+redo, Reveal Codes, a round trip, PCL and PostScript. The tests run inside `TST` and print to files only. The report
 `TST\TSTWRITE.TXT` starts with `MEM`, then has each run's checks, a
 `FC /B` of the two RF print jobs (must be equal), and a summary of every
 "x of y" line (x must equal y). The files it writes stay in `TST`, for
 comparing with the preview's references on Linux. `TSTWRITE P` (or `PS`,
 `9`, `9H`) runs no tests and prints the one-page `DE.MD` to LPT1, so a
 real printout costs one sheet. In DOSBox-X under the 386's memory, all
-35 runs pass and every written file is identical to the preview's.
+37 runs pass and every written file is identical to the preview's. The
+`[V]` checks (about 330 in all) checksum every screen row twice; with a
+32-bit rotate per byte, which TP6 compiles to bit-by-bit shift loops,
+that took about 24 s per check on the 386, two of the three hours the
+first full run took. They now use the drawing's own assembly chunk sums:
+in DOSBox-X the 73 checks of `T3` went from 57 s to under 4 s.
 
 **Startup.** From the DOS prompt to the first page takes seconds on the
 386. A text-mode splash shows each loading step (fonts, document store,
