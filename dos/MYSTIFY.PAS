@@ -3,10 +3,12 @@
 
   Purpose
   -------
-  Showcase the Edsun ADV7146KN50 CEG-DSP-DAC's colour-to-colour
-  anti-aliasing capability through a continuous, never-repeating
-  animated line display.  Every pixel of every line is rendered
-  through the CEG Mode C pipeline.
+  The first CEG demo of this suite (September 2026), written before
+  the chip was measured: a continuous, never-repeating animated line
+  display in CEG Mode C.  It was meant to show colour-to-colour
+  anti-aliasing where fresh lines cross older trails.  It does not:
+  see "Correction (2026-12)" below.  It is kept as it was, as an
+  example of how easily one reads blending into this chip.
 
   Lissajous motion
   ----------------
@@ -21,37 +23,44 @@
   irrational angular velocities used here prevent exact repetition,
   producing the classic never-looping drift.
 
-  CEG Mode C -- how the chip works here
-  --------------------------------------
-  Mode C is active in VGA mode 12h (640x480, 16 colours).
-  Pixel values 0..7 are solid colours; values 8..15 are blend codes
-  (the hardware never sees 8-15 as palette indices -- they are
-  intercepted by the ADV7146 DSP and converted to interpolated
-  DAC output before the signal reaches the monitor).
+  CEG Mode C
+  ----------
+  Pixel values 0..7 are solid colours; values 8..15 are blend codes,
+  which the ADV7146 turns into a mix of its current colour pair.
 
-  This demo writes ONLY solid colour pixels (values 0..7).  No
-  explicit blend codes are sent.  The CEG chip produces blending
-  automatically:
+  The original idea (kept in the comments of DrawCegLine): on each
+  scanline a line pixel is written twice, first in the trail colour
+  BlendTo and then in its own colour, to give the chip an "old" and a
+  "new" colour; the further pixels of a shallow line on that scanline
+  are blend codes 8..15 from the Bresenham error; steep lines get
+  solid pixels only.
 
-    The ADV7146 processes the VGA pixel stream left-to-right on
-    each horizontal scanline as the electron beam sweeps.  When
-    it encounters two adjacent pixels of different colours, the
-    Mode C state machine records "old colour" and "new colour"
-    and interpolates at that boundary.
-
-    A lingering trail from frame N in colour BlendTo, immediately
-    followed by a new line pixel in colour Color, causes the chip
-    to blend BlendTo->Color at the boundary -- colour-to-colour
-    interpolation, not just a fade to black.
+  Correction (2026-12)
+  --------------------
+  The chip was measured later (CEGTESTC, see the CEGMODE.INC header
+  and the README).  It sees only what is in video memory when the
+  beam passes, so writing two colours into one pixel leaves just the
+  second; and the pair is set by two touching solid pixels: the left
+  one becomes A, the right one B.  So:
+    - a solid pixel next to a solid pixel shows itself: trails that
+      touch or cross do NOT blend into each other;
+    - the blend codes of a shallow line mix the two solid pixels to
+      their left on that scanline, usually black background and the
+      line's own (hidden) first pixel, so they fade the line towards
+      black, not into the trail colour;
+    - the solid in front of the codes shows the previous pixel.
+  There is no capture of MYSTIFY to show what this looks like on the
+  card; the colourful look on the CRT comes from the many coloured
+  trails.  WIRE3D and ACADCEG draw CEG lines the measured way.
 
   Trail ring buffer
   -----------------
   Lines are NOT erased immediately.  A circular buffer of
   TRAIL_SIZE snapshots is maintained.  The line drawn ERASE_DELAY
   frames ago is erased (overdrawn with colour 0 = black) each
-  frame, so every line lingers for ERASE_DELAY frames.  The
-  overlap of fresh lines over still-visible coloured trails is
-  what produces the colour-to-colour CEG blending effect.
+  frame, so every line lingers for ERASE_DELAY frames.  Fresh lines
+  over still-visible coloured trails were meant to produce
+  colour-to-colour CEG blending (see the correction above).
 
   IIT 3C87 register banking: removed (2026-12)
   --------------------------------------------
@@ -90,10 +99,11 @@
   Hardware : ECS 386A  --  Intel 386DX-25  --  IIT 3C87-25
              WD90C00-JK SVGA  +  ADV7146KN50 CEG-DSP-DAC
              (Paradise VGA 16 card, UHER/ASI system, Germany 1991)
-  Validated: Confirmed working on real hardware at 800x600 SVGA.
-             CEG Mode C colour-to-colour blending visible at line
-             intersections.
-             Direct VGA Set/Reset pixel writes at ~50 cycles/pixel.
+  Validated: Runs on real hardware at 800x600 SVGA, smooth, with
+             direct VGA Set/Reset pixel writes at ~50 cycles/pixel.
+             Colour-to-colour blending at line crossings was
+             believed seen at first; under the measured chip rules
+             it cannot happen (see the correction above).
   Compiler : Turbo Pascal 5.5 / 6.0  (DOS, real hardware)
              Free Pascal 3.x          (Linux/WSL2, ptcgraph)
 ===================================================================}
@@ -162,8 +172,8 @@ CONST
   CEG Mode C colour set
   Mode C allows solid colours 0..7 only.
   0 = black (background/erase); 1..7 = the seven non-black EGA colours.
-  Blend codes (8..15) are generated by the CEG chip automatically
-  at colour boundaries -- we never write them explicitly here.
+  Blend codes (8..15) are written by DrawCegLine along shallow
+  lines (hardware path only).
   --------------------------------------------------------------- }
 CONST
   HUES : ARRAY[1..7] OF Byte = (1, 2, 3, 4, 5, 6, 7);
@@ -431,7 +441,8 @@ END;
     [ ...BlendTo... ][ Color ]  <- boundary in VRAM
   The chip sees BlendTo as "old colour" and Color as "new colour"
   and emits an interpolated pixel at the transition.
-  We write NOTHING but solid colour -- the chip does all blending.
+  (Not so: see "Correction (2026-12)" in the header.  The chip only
+  blends where blend codes are, between the two solids left of them.)
 
   FPC/LINUX EMULATION PATH:
   Software-computes a 50/50 blend between BlendTo and Color and
@@ -445,7 +456,10 @@ PROCEDURE DrawCegLine(A, B : TPoint; Color : Byte; BlendTo : Byte);
 
   HARDWARE PATH -- direct VGA Set/Reset writes (~50 cycles/pixel).
 
-  ADV7146 Mode C scanline suppression -- confirmed from raytest4.bmp:
+  The model below predates the measurements and is wrong in places
+  (see "Correction (2026-12)" in the header); the code is unchanged.
+
+  ADV7146 Mode C scanline suppression -- as read from raytest4.bmp:
   -----------------------------------------------------------------------
   The CEG chip processes VRAM left-to-right during the display scan.
   On each scanline the FIRST pixel of a new colour is SUPPRESSED: the

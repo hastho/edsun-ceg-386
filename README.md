@@ -26,10 +26,15 @@ ADV7146KN50):
   palette reload sequence produce the red→blue gradient as described in the article.
 
 - `MYSTIFY.EXE` (Mode C, 800×600 SVGA) — Lissajous screensaver running at full
-  WD90C00 native SVGA resolution (mode `$58`, 800×600×16), with IIT 3C87
-  register banking active for Lissajous trig computation. CEG Mode C colour-to-colour
-  blending visible at every line intersection. Direct VGA Set/Reset pixel writes
-  (~50 cycles/pixel) produce smooth animation at the full frame rate of the hardware.
+  WD90C00 native SVGA resolution (mode `$58`, 800×600×16). Direct VGA Set/Reset
+  pixel writes (~50 cycles/pixel) give smooth animation. It was written before the
+  chip was measured, and its CEG part does not do what it was meant to: earlier
+  versions of this README said colour-to-colour blending was visible at every
+  line intersection, but under the measured Mode C rules touching or crossing
+  trails of solid pixels show themselves, and the blend codes MYSTIFY writes
+  along shallow lines mix the line with the solids to their left (usually black).
+  No capture of it was taken. Its "3C87 register banking" never switched a bank
+  either (see below). `WIRE3D` and `ACADCEG` draw CEG lines the measured way.
 
 ---
 
@@ -228,7 +233,7 @@ without any surviving copy of the original Panacea DLD to reference.
 | `CEGMODE.INC` | Dual-mode CEG driver (hardware port I/O + software emulator) |
 | `CEGDEMO.PAS` | Info hub & launcher: 800×600 info screen + live CEG demos + menu |
 | `ACADCEG.PAS` | AutoCAD R10-style CAD demo: shaft support bracket, `A` toggles CEG |
-| `MYSTIFY.PAS` | Bouncing-line screensaver with left=aliased / right=CEG split |
+| `MYSTIFY.PAS` | Lissajous line screensaver, 800×600×16, Mode C (written before the chip was measured; see above) |
 | `FRACTAL.PAS` | Mandelbrot set + raytraced spheres: CEG image colour-transition demo; FRAC640 = the 640×480×256 build |
 | `COPPER.PAS` | Amiga-style copper sky: per-row DPL palette reload, moving bars behind AA balls |
 | `WALKER.PAS` | Adventure-style scene: walking sprite over a CEG background with local run repair |
@@ -278,7 +283,7 @@ fpc -O2 -Sg CEGDEMO.PAS
 ```sh
 ./CEGDEMO     # start here: 800x600 info hub + launcher (1/2/3=demos, Q=quit)
 ./ACADCEG     # AutoCAD R10 CAD demo (A=CEG, +/- zoom, [ ] twist, B=bench, ESC=quit)
-./MYSTIFY     # bouncing-line screensaver (A=toggle CEG, ESC=quit)
+./MYSTIFY     # Lissajous line screensaver (ESC=quit)
 ./FRACTAL     # Mandelbrot / raytracer image colour-transition demo
 ```
 
