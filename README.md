@@ -2,7 +2,7 @@
 
 Demonstration programs for the **Edsun CEG-DSP-DAC** (ADV7141 / ADV7146 / ADV7148),
 a chip that adds real-time anti-aliasing and extended colour blending to standard ISA
-VGA cards.  Based on the c't article *"Alles paletti"* by Achim Kalwa (c't 11/91) and
+VGA cards.  Based on the c't article *"Alles paletti"* by Achim Kalwa (c't 2/91) and
 the PC Magazine preview by Matthew J. Ross (PC Magazine, February 12, 1991).
 
 The code is **dual-mode**:
@@ -1074,7 +1074,7 @@ FPC compatibility mode is selected via `-Mtp` on the FPC command line instead.
 ### Hardware validation
 
 Both original Kalwa listings have been confirmed on a real PC with an ADV714x.
-Achim Kalwa's listings from c't 11/91 (Kasten 8–10) are not included
+Achim Kalwa's listings from c't 2/91 (Kasten 8–10) are not included
 (copyright Heise); type them in from the magazine to build them.
 The reference captures are in `original_ct/`.
 
@@ -1108,7 +1108,7 @@ Known shipping VGA cards / systems with CEG fitted from factory:
 |---|---|---|
 | **Icon PhotoBoard** | Tseng Labs ET4000 | $475, 1 MB DRAM, ISA 16-bit |
 | **Northgate SlimLine 386/33** | ATI 28800, 512 K | Integrated on 386/33 MHz motherboard |
-| Schneider AG VGA-AT | (various) | Mentioned in c't 11/91 as shipping with CEG |
+| Schneider AG VGA-AT | (various) | Mentioned in c't 2/91 as shipping with CEG |
 
 Modes used by these demos on the WD90C00 hardware:
 
@@ -1172,7 +1172,7 @@ Any write to palette register 191 (`$BF`) immediately disables CEG.
 **Note on incorrect activation sequences circulating online:** Some sources describe
 a different sequence using `$03C8`/`$03C6` and mode bytes like `$A5`/`$5A`.
 This is **incorrect** — it does not match the Edsun ADV714x datasheet, the original
-Kalwa c't 11/91 source code (Kasten 10), or the validated hardware behaviour.
+Kalwa c't 2/91 source code (Kasten 10), or the validated hardware behaviour.
 The three-hop `EDSUNCEG` handshake above is the only correct activation method.
 
 ### Mode D colour index layout (important — commonly mis-documented)
@@ -1185,10 +1185,10 @@ The three-hop `EDSUNCEG` handshake above is the only correct activation method.
 | 224–255 | Solid palette colours (continued) |
 
 Some sources incorrectly state "0–223 = solid, 224–255 = blend codes". This is wrong.
-The actual layout above comes directly from the c't 11/91 article (Kasten 5) and has
+The actual layout above comes directly from the c't 2/91 article (Kasten 5) and has
 been validated on real ADV7146KN50 hardware.
 
-### Software blend formulas (from Kalwa c't 11/91)
+### Software blend formulas (from Kalwa c't 2/91)
 
 - **Mode C** codes 8–15: `new_fraction = (46 – 2 × code) / 32`
   (code 8 ≈ 94 % new colour, code 15 = 50 %, 8 discrete steps)
@@ -1205,7 +1205,7 @@ restores full speed.
 ## References
 
 - Achim Kalwa, *"Alles paletti — Mehr als 700 000 Farben auf VGA-Karte mit CEG-Chip"*,
-  c't 11/91 — the primary technical reference (not included here: copyright Heise)
+  c't 2/91, p. 270 — the primary technical reference (not included here: copyright Heise)
 - Matthew J. Ross, *"Northgate, Icon Feature Edsun Continuous Edge Graphics"*,
   PC Magazine, February 12, 1991, pp. 189–190 — the only known period product review
   (not included here: copyright Ziff Davis)

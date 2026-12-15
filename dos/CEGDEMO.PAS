@@ -414,7 +414,7 @@ CONST
 VAR I, BY : Integer;
     CS    : STRING[3];
 BEGIN
-  DrawSectionHead(Y0, '2. Mode C blend codes 8..15  (Kasten 4, c''t 11/91):');
+  DrawSectionHead(Y0, '2. Mode C blend codes 8..15  (Kasten 4, c''t 2/91):');
   { 8 codes x 4px bar + 2px gap = 48px total + 10px header = 58px }
   for I := 0 to 7 do
   begin

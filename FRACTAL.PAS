@@ -25,7 +25,7 @@
     FPC:     make FRAC640  (fpc -dCEG_SVGA -oFRAC640 FRACTAL.PAS)
   (800x600x256 does not work on this card: see CEGRASTR.INC.)
 
-  Mode D (Kalwa, c't 11/91 Kasten 5/6):
+  Mode D (Kalwa, c't 2/91 Kasten 5/6):
     Codes 0-190 and 224-255 = solid palette colours.
     Codes 192-223           = blend codes.
     Code 191 ($BF)          = DPL escape (never written here).

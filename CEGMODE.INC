@@ -24,7 +24,7 @@
   ---------------
   [DS]  ADV7141/ADV7146/ADV7148 Datasheet, Analog Devices, Rev.0
         (scanned, OCR'd September 2026 -- authoritative)
-  [KW]  Achim Kalwa, "Alles paletti", c't 11/91 (Heise Verlag)
+  [KW]  Achim Kalwa, "Alles paletti", c't 2/91 (Heise Verlag)
         Listings Kasten 8-10.  Note: Kalwa's colour naming convention
         for blend codes is INVERTED relative to the datasheet (see
         "Blend formula" section below).
@@ -219,7 +219,7 @@ CONST
   EDP_ON  = 2;    { Dynamic Palette Load ON  [DS: DPL attribute]          }
   REP_ON  = 1;    { Pixel Replication Compensation ON  [DS: PixRep attr]  }
 
-  { ── Aliases matching Kalwa article (c't 11/91 Kasten 10) ──
+  { ── Aliases matching Kalwa article (c't 2/91 Kasten 10) ──
     CEG_DEMO.PAS and EDP_DEMO.PAS use bare EDP and REP constants.       }
   EDP     = 2;
   REP     = 1;
