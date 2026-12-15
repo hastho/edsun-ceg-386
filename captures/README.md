@@ -26,8 +26,13 @@ Names follow the command that produced them, e.g. `CEGTEXT_2C.png` is
 | `SCROLLT_v2_ON/OFF.png` | SCROLLT (Mode X hardware scroll), `SCROLLT` / `SCROLLT N` | ON = left-edge fix, OFF = rows starting with blend codes blend from black |
 | `HELIT_v2.png` | HELIT (helicopter over Mode X scroll, autopilot) | v2: dark patch top left = left-edge fix written too late (fixed in v3) |
 | `cegtest_p*`, `dflt_palette`, `paltest`, `fractal`, `raydemo` | earlier demos (Sep 2026) | old encoder: sawtooth, smears, streaks |
+| `FRAC640_1.png` | `FRAC640` (Mode D, 640×480×256, mode 5Fh) | the Mandelbrot at full VGA resolution |
+| `CEGTX640_P1.png` | CEGTX640, page 1 | hinted AA text, 8 to 32 px, with the measured code curve and pads |
+| `CEGWRITE_1.png` | CEGWRITE (640×480) | the word processor's welcome document |
+| `kalwa/` | Kalwa's c't 2/91 listings (Kasten 8, 9), typed in | `ceg_demo_ref`: Bresenham line above, CEG Mode C line below; `edp_demo_ref_raw`/`_edp`: EDP opcodes in VRAM, then the red→blue gradient from one palette entry |
 | `photos/IMG_5430/5431.JPEG` | CEGTEXT pages 3 and 2 | phone photos of the CRT |
 | `preview/cegtext.png` | CEGTEXT | Linux preview, not hardware |
+| `preview/CEGTX640_before_after.png` | CEGTX640 | Linux preview: text before and after the measured code curve |
 
 `vram/` holds VRAM read-backs written by the programs' `D` option on the
 386, used for byte-for-byte checks against the preview:

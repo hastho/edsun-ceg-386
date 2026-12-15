@@ -1,27 +1,150 @@
-# Edsun CEG Demo Suite
+# What if… 1991? The Edsun CEG chip on a 386
 
-Demonstration programs for the **Edsun CEG-DSP-DAC** (ADV7141 / ADV7146 / ADV7148),
-a chip that adds real-time anti-aliasing and extended colour blending to standard ISA
-VGA cards.  Based on the c't article *"Alles paletti"* by Achim Kalwa (c't 2/91) and
-the PC Magazine preview by Matthew J. Ross (PC Magazine, February 12, 1991).
+*A vintage exploration: the anti-aliasing graphics chip of 1991, put to work
+at last on the kind of PC it was made for.*
 
-The code is **dual-mode**:
+<table>
+<tr>
+<td><img src="captures/HELICEG_p5_load.png" width="280" alt="HELICEG loading screen"><br><sub><b>HELICEG</b>: a side-scrolling game in CEG Mode D, sky by palette animation</sub></td>
+<td><img src="captures/FRACTAL_v3.png" width="280" alt="FRACTAL"><br><sub><b>FRACTAL</b>: Mandelbrot with ~5600 colour steps from 175 palette entries</sub></td>
+<td><img src="captures/RAYDEMO_v3.png" width="280" alt="RAYDEMO"><br><sub><b>RAYDEMO</b>: ray-traced billiard balls, shading by blend codes</sub></td>
+</tr>
+<tr>
+<td><img src="captures/COPPER_v1.png" width="280" alt="COPPER"><br><sub><b>COPPER</b>: Amiga-style copper bars behind anti-aliased balls</sub></td>
+<td><img src="captures/WALKER_v1_ON.png" width="280" alt="WALKER"><br><sub><b>WALKER</b>: a sprite walking over a CEG background</sub></td>
+<td><img src="captures/HELICEG_p5_game.png" width="280" alt="HELICEG game"><br><sub><b>HELICEG</b> in flight: Mode X hardware scrolling at 35 fps</sub></td>
+</tr>
+<tr>
+<td><img src="captures/ACADCEG_CT.png" width="280" alt="ACADCEG"><br><sub><b>ACADCEG</b>: an AutoCAD R10 look-alike with CEG Mode C lines</sub></td>
+<td><img src="captures/WIRE3D_v2_SC.png" width="280" alt="WIRE3D"><br><sub><b>WIRE3D</b>: the Boing ball as anti-aliased wireframe, 3C87 F4X4</sub></td>
+<td><img src="captures/CEGWRITE_1.png" width="280" alt="CEGWRITE"><br><sub><b>CEGWRITE</b>: a 1991-style word processor with anti-aliased text</sub></td>
+</tr>
+</table>
 
-| Platform | Compiler | Rendering |
+<sub>All screens are captures of the real ADV7146 (VGA capture card); the
+card shows colours brighter than a plain VGA, see
+<a href="captures/README.md">captures/README.md</a>.</sub>
+
+## The question
+
+Picture a PC in 1991: a 386 at 25 MHz, a few megabytes of RAM, MS-DOS 5, a
+VGA card. VGA shows 256 colours at a time, picked from 262 144; each pixel
+on the screen is one byte, an index into that palette. Lines have
+staircases, text has jagged edges, and a colour gradient shows bands. There
+are no 3D cards and no GPUs yet: the CPU writes every pixel itself.
+
+That year Edsun Laboratories offered a way out: **Continuous Edge Graphics
+(CEG)**. The chip replaced the card's RAMDAC, the part that turns pixel
+bytes into voltages for the monitor, and it read some byte values as
+instructions: "mix the last two colours, 5/32 of the new one". From the
+same 8-bit frame buffer it promised more than 700 000 colours and smooth
+edges, for 15 to 60 dollars more per card. The German magazine c't
+explained it in February 1991 in Achim Kalwa's article *"Alles paletti"*
+(c't 2/91, p. 270; "All in the palette"). A few card makers built it in. Software hardly ever
+used it, and within a couple of years it was forgotten.
+
+So the question stayed open: **what could PC software have done with CEG in
+1991, if somebody had written it?**
+
+## How this project answers it
+
+One of those chips, an Analog Devices ADV7146, still sits on the Paradise
+VGA card of a UHER 386DX-25 from 1991. This project writes the software
+that never got written, and runs it there:
+
+- **1991 rules.** Turbo Pascal 6.0 (1990), MS-DOS 5.0, a 386DX-25 with an
+  IIT 3C87 coprocessor, 512 KB of video memory, EMS for large data. Nothing
+  that needs a later PC.
+- **The chip as it is, not as the data sheet says.** Every rule the
+  programs rely on was measured on the real card, with test pages and a
+  capture card. Some of them differ from the documentation.
+- **One source, two worlds.** The same Pascal code builds for DOS and, with
+  Free Pascal, for Linux, where an emulation of the measured rules shows
+  what the chip would display. The two builds are checked against each
+  other byte for byte.
+- **Modern tools stay off-line.** Python scripts make the fonts and test
+  images; on the 386 only the Pascal programs run.
+
+## The answer, in short
+
+- **Pictures: yes, and impressively.** Fractals with about 5600 colour
+  steps, ray tracing, landscapes, palette animation and a scrolling game at
+  35 frames per second: nobody expected this from a home PC in 1991.
+- **Lines: hardly.** The chip blends only horizontally and only between two
+  colours, so CEG lines get wider rather than smoother.
+- **Text: yes, even in a complete word processor.** CEGWRITE has hinted,
+  anti-aliased fonts, images, spelling and laser printing. But black text
+  on white looks just as good with a 16-grey palette ramp on any
+  256-colour VGA. CEG only wins where many colour pairs meet, such as
+  coloured text on highlighter colours.
+- **Why it failed:** the software, not the chip. Every program needed its
+  own encoder to turn pictures into blend codes, and before anybody wrote
+  them, HiColor cards (32 768 colours, c't 2/92) solved the problem with
+  more bits.
+
+## What you can learn here
+
+If you have only known GPUs and 32-bit colour, these programs show the
+tricks of the time up close:
+
+- indexed colour: palettes, and why 256 colours meant banded gradients;
+- what a RAMDAC does, and how a chip can blend colours while the pixels
+  stream to the monitor;
+- anti-aliasing from first principles: pixel coverage, gamma, and why the
+  eye sees steps;
+- VGA programming: mode 13h, Mode X with hardware scrolling, bank-switched
+  Super VGA, palette changes on every scanline ("copper" effects);
+- living with 640 KB: 64 KB segments, overlays, EMS, run-length coding;
+- measuring hardware instead of trusting its documentation.
+
+The sections further down and the header of each program explain the
+details.
+
+## The exploration in four steps
+
+The folders follow the project's path; each step asked one question:
+
+| Folder | The question | Programs |
 |---|---|---|
-| WSL2 / Linux | Free Pascal 3.x + ptcgraph | X11 window, software blend emulation |
-| Real DOS PC | Turbo Pascal 5.5 / 6.0 | Direct ADV714x hardware port writes |
+| [`1-START`](1-START) | Does the chip still work, and what did the 1991 article show? Kalwa's listings typed in, first demos in the emulation | `CEGDEMO` (menu and info screen), `CEGTEST`, `LINETEST`, `RAYTEST`, palette tests, `SVGADIAG` |
+| [`2-LINES`](2-LINES) | How does the chip really blend, and can it smooth lines? | `CEGTESTC`/`CEGTESTD` (measurement pages), `MYSTIFY`, `WIRE3D`, `ACADCEG` |
+| [`3-COLOUR`](3-COLOUR) | Can CEG turn a 256-colour card into a "high colour" card? | `FRACTAL`/`FRAC640`, `RAYDEMO`, `COPPER`, `WALKER`, `SCROLLT`, `HELIT`, `HELICEG` |
+| [`4-TEXT`](4-TEXT) | Could a 1991 word processor have had smooth text? | `CEGTEXT`, `CEGTXTC`, `CEGTX640`, `CEGWRITE` (+ tests in `TST`) |
+| [`COMMON`](COMMON) | (the CEG core all of them include) | `CEGMODE.INC` (modes, handshake, emulation), `CEGMODEC.INC`, `CEGRASTR.INC` (Mode C/D encoders), `CEGF8.INC` |
 
-**Hardware validation status:** All three CEG operating modes have been confirmed
+`captures/` holds the hardware screenshots, VRAM read-backs and benchmark
+logs; `tools/` the capture and packaging scripts.
+
+## Quick start
+
+```sh
+make                 # every program for Linux (Free Pascal + ptcgraph)
+cd 3-COLOUR && ./FRACTAL
+make dos             # the Turbo Pascal package for the 386, in dos/
+```
+
+On the 386: copy `dos/` over, run `BUILD.BAT` (or `BUILD 3` for one
+milestone), then start each program in its own folder.
+
+No 386 at hand? The Linux builds show what the chip would display, using
+an emulation of its measured rules. DOSBox runs the DOS builds, but it
+cannot show CEG colours: there the blend codes appear as plain palette
+colours. Details:
+[Building on Linux](#building-on-linux--wsl2),
+[Building for DOS](#building-for-dos-with-turbo-pascal-60).
+
+## First steps on the real chip (September 2026)
+
+All three CEG operating modes have been confirmed
 working on real hardware (ECS 386A / Intel 386DX-25 / IIT 3C87-25 / WD90C00-JK /
 ADV7146KN50):
 
-- `CEG_DEMO.EXE` (Kalwa's c't listing, Kasten 8, Mode C; not included here) — both lines render correctly at 640×480:
+- `CEG_DEMO.EXE` (Kalwa's c't listing, box 8, Mode C; not included here) — both lines render correctly at 640×480:
   upper line shows standard Bresenham staircase aliasing; lower line is visibly
   smooth via CEG Mode C real-time anti-aliasing.
   Note: `BGIPath` must point to the directory containing `EGAVGA.BGI`.
 
-- `EDP_DEMO.EXE` (Kalwa's c't listing, Kasten 9, Mode D+EDP; not included here) — the three-hop `EDSUNCEG` handshake
+- `EDP_DEMO.EXE` (Kalwa's c't listing, box 9, Mode D+EDP; not included here) — the three-hop `EDSUNCEG` handshake
   activates Mode D+EDP correctly; the EDP escape code `$BF` and mid-scanline RGB
   palette reload sequence produce the red→blue gradient as described in the article.
 
@@ -228,18 +351,58 @@ without any surviving copy of the original Panacea DLD to reference.
 
 ## Source files
 
+Each program is one `.PAS` file in its milestone folder; the shared
+include files are in `COMMON/`.
+
+**`COMMON/`**
+
 | File | Purpose |
 |---|---|
-| `CEGMODE.INC` | Dual-mode CEG driver (hardware port I/O + software emulator) |
-| `CEGDEMO.PAS` | Info hub & launcher: 800×600 info screen + live CEG demos + menu |
-| `ACADCEG.PAS` | AutoCAD R10-style CAD demo: shaft support bracket, `A` toggles CEG |
+| `CEGMODE.INC` | Dual-mode CEG driver: the `EDSUNCEG` handshake and mode bytes, hardware port I/O, and the Linux emulation of the measured blend rules |
+| `CEGMODEC.INC` | Mode C (4 bpp) line encoder, the measured pair rules |
+| `CEGRASTR.INC` | Mode D row encoder (encoder v3): true-colour rows into solids and blend codes |
+| `CEGF8.INC`, `MKF8.PY` | 8-px outline font for status lines and the AutoCAD look (made by `MKF8.PY`) |
+
+**`1-START/`**
+
+| File | Purpose |
+|---|---|
+| `CEGDEMO.PAS` | Info hub and launcher: 800×600 info screen, live CEG demos, menu (starts ACADCEG, MYSTIFY, FRACTAL in their folders) |
+| `CEGTEST.PAS`, `LINETEST.PAS`, `RAYTEST.PAS` | First Mode D, line and ray-tracing tests |
+| `DFLTPAL.PAS`, `PALTEST.PAS` | Palette checks on the real card (DOS) |
+| `SVGADIAG.PAS`, `SVGA800.INC` | DOS: register dump and test grid for a video mode, register overrides (WD90C00 diagnosis) |
+| `TESTCEG.PAS`, `BYTEORDER.PAS`, `GRTEST.PAS` | Linux only: checks of the emulation and of ptcgraph |
+
+**`2-LINES/`**
+
+| File | Purpose |
+|---|---|
+| `CEGTESTC.PAS`, `CEGTESTD.PAS` | Measurement pages for Mode C (800×600) and Mode D (320×200): blend tables, pair rules, calibration |
 | `MYSTIFY.PAS` | Lissajous line screensaver, 800×600×16, Mode C (written before the chip was measured; see above) |
-| `FRACTAL.PAS` | Mandelbrot set + raytraced spheres: CEG image colour-transition demo; FRAC640 = the 640×480×256 build |
+| `WIRE3D.PAS` | Boing ball wireframe, 640×480, CEG lines, IIT 3C87 F4X4 transform |
+| `ACADCEG.PAS` | AutoCAD R10-style CAD demo: shaft support bracket, `A` toggles CEG |
+| `CAP*.BAT` | DOS capture scripts (name the file to save, then run the program) |
+
+**`3-COLOUR/`**
+
+| File | Purpose |
+|---|---|
+| `FRACTAL.PAS` | Mandelbrot in Mode D; FRAC640 = the 640×480×256 build (`-dCEG_SVGA`) |
+| `RAYDEMO.PAS` | Ray-traced billiard balls with shadows, a ramp per ball |
 | `COPPER.PAS` | Amiga-style copper sky: per-row DPL palette reload, moving bars behind AA balls |
 | `WALKER.PAS` | Adventure-style scene: walking sprite over a CEG background with local run repair |
 | `SCROLLT.PAS` | Mode X hardware scroll test: pre-encoded landscape, left-edge fix, split-screen status |
 | `HELIT.PAS` | Helicopter sprite over the hardware-scrolled CEG landscape (heli-rescue groundwork) |
-| `CEGTX640.PAS` | Hinted anti-aliased text at 640×480×256: 16 colours, any pair per word, 32-step Mode D blends |
+| `HELICEG.PAS`, `HELISND.INC` | The heli-rescue port (GPL v2): game, loading screen, OPL2 music and Sound Blaster effects |
+| `MKOPL.PY` | Converts VGM/VGZ tunes into HELICEG's `.OPL` files (the tunes are not included) |
+
+**`4-TEXT/`**
+
+| File | Purpose |
+|---|---|
+| `CEGTEXT.PAS`, `CEGFONT.INC`, `MKFONT.PY` | Outline text anti-aliasing in Mode D, 320×200 (DejaVu Sans outlines) |
+| `CEGTXTC.PAS`, `CEGOUTL.INC` | Mono desktop at 800×600 in Mode C, anti-aliased text |
+| `CEGTX640.PAS`, `CEGGLYPH.FNT` | Hinted anti-aliased text at 640×480×256: 16 colours, any pair per word, 32-step Mode D blends |
 | `CEGWRITE.PAS` | Word processor at 640×480: hinted anti-aliased text in 4 styles × bold/italic × 16 colours, GIF and PGM images in grey, assembly inner loops |
 | `CEGWBASE.PAS`, `CEGWDOC.PAS`, `CEGWDEF.INC` | CEGWRITE's screen, glyph sets and keys; its document, layout, pages and files (units: TP6 gives each unit a 64 KB code segment) |
 | `CEGVID.PAS` | CEGWRITE's video unit: the CEG mode, row encoder and VRAM access |
@@ -248,15 +411,22 @@ without any surviving copy of the original Panacea DLD to reference.
 | `CEGMD.PAS` | CEGWRITE's document format, a Markdown subset (unit) |
 | `CEGEMS.PAS` | LIM EMS for CEGWRITE: glyph sets and images in expanded memory (unit) |
 | `CEGSTORE.PAS` | Two stacks in EMS 4.0 for the text before and after CEGWRITE's window (unit) |
-| `MKBIG.PY` | Writes a long Markdown test document for CEGWRITE (`BIG.MD`, 200 KB) |
 | `CEGPRN.PAS` | CEGWRITE's printing: PCL 5, PostScript and Epson 9-pin; soft fonts, dithered raster images, LPT1 / NetWare capture (unit) |
-| `MKPCL.PY` | Renders CEGWRITE's 300 dpi printer fonts (PCL soft fonts) into `CEGWRITE.PCF` |
 | `CEGSPELL.PAS` | Spelling, hyphenation and thesaurus for CEGWRITE from OpenSpellGEOS files (`.DCT`, `.HYP`, `.THS`), read in place, leaves cached in EMS (unit) |
-| `SPTEST.PAS`, `SPTEST.PY` | Check CEGSPELL against a word list; the Python version reads the dictionary independently |
-| `CEGWRITE-IDEAS.md` | Ideas for CEGWRITE as a "what if, 1991" word processor |
+| `CEGWRITE.FNT`, `CEGWRITE.PCF` | CEGWRITE's screen glyphs and 300 dpi printer fonts |
 | `MKGLYPH.PY` | Pre-renders hinted grey glyphs with FreeType into `CEGGLYPH.FNT` (and `CEGWRITE.FNT` with `wp`) |
-| `MKIMAGE.PY` | Ray traces the greyscale sample image `SPHERES.PGM` |
-| `SVGADIAG.PAS` | DOS: register dump + test grid for a video mode, register overrides (WD90C00 diagnosis) |
+| `MKPCL.PY` | Renders CEGWRITE's printer fonts (PCL soft fonts) into `CEGWRITE.PCF` |
+| `MKIMAGE.PY`, `SPHERES.PGM` | Ray traces the greyscale sample image |
+| `MKGIF.PY`, `MKBIG.PY` | Test GIFs, and a long Markdown test document (`BIG.MD`, 200 KB) |
+| `SPTEST.PAS`, `SPTEST.PY` | Check CEGSPELL against a word list; the Python version reads the dictionary independently |
+| `EMSTEST.PAS` | EMS check for the 386 |
+| `TSTWRITE.BAT`, `TST/` | CEGWRITE's DOS test suite: key scripts (`.KEY`) and documents |
+| `CEGWRITE-IDEAS.md` | Ideas for CEGWRITE as a "what if, 1991" word processor |
+
+**`tools/`**: `mkdos.sh` (the DOS package, `make dos`), `runcapture.sh`
+(capture a program's window, `make capture`), `mkvideo.sh`, and
+`dos/BUILD.BAT` / `dos/README.TXT`, the top of the package.
+
 
 ---
 
@@ -265,29 +435,30 @@ without any surviving copy of the original Panacea DLD to reference.
 Requirements:
 - Free Pascal 3.2+ (`fpc` package; `ptcgraph` and `ptccrt` are included)
 - An X server visible on `DISPLAY=:0` (WSLg, VcXsrv, Xming, etc.)
+- For the generated data only: Python 3 with fontTools and freetype-py
 
 ```sh
-make        # builds MYSTIFY, ACADCEG, CEGDEMO
+make            # all programs, each in its milestone folder
+make CEGWRITE   # one program
 ```
 
-Or individually:
-
-```sh
-fpc -O2 -Sg ACADCEG.PAS
-fpc -O2 -Sg MYSTIFY.PAS
-fpc -O2 -Sg CEGDEMO.PAS
-```
+`make` runs `fpc -O2 -Sg -Mtp -Fi../COMMON` inside the program's folder:
+`-Mtp` selects Turbo Pascal mode (TP itself does not accept `{$MODE TP}`),
+`-Fi` finds the shared include files.
 
 ### Running
 
+Start each program in its own folder, where its data files are:
+
 ```sh
-./CEGDEMO     # start here: 800x600 info hub + launcher (1/2/3=demos, Q=quit)
-./ACADCEG     # AutoCAD R10 CAD demo (A=CEG, +/- zoom, [ ] twist, B=bench, ESC=quit)
-./MYSTIFY     # Lissajous line screensaver (ESC=quit)
-./FRACTAL     # Mandelbrot / raytracer image colour-transition demo
+cd 1-START && ./CEGDEMO    # 800x600 info hub + launcher (1/2/3 = demos, Q = quit)
+cd 2-LINES && ./ACADCEG    # AutoCAD R10 CAD demo (A = CEG, +/- zoom, [ ] twist, B = bench, Esc)
+cd 3-COLOUR && ./FRACTAL   # Mandelbrot in Mode D
+cd 4-TEXT && ./CEGWRITE    # the word processor (needs the dictionaries, see below)
 ```
 
-A 640×480 X11 window opens via `ptcgraph`, matching DOS VGA mode 12h exactly.
+The window matches the DOS mode of the program (320×200 to 800×600).
+
 
 ### ACADCEG — screen layout
 
@@ -646,7 +817,7 @@ them.
 
 The script command `[RT]` saves the document as `RT.MD`, opens it again
 and compares every character, its style and the image names.
-`dos/MD.KEY` types every kind of text, paragraph and escape into the
+`4-TEXT/MD.KEY` types every kind of text, paragraph and escape into the
 welcome page and checks three round trips (3 of 3 equal). The DOS and
 preview copies of the saved file are byte-identical.
 
@@ -797,24 +968,24 @@ only the changed chunks:
 row, and the script command `[V]` compares the screen with a full redraw
 (checksums of the rows read back from VRAM). One script of 74 checks types,
 selects, cuts and pastes, scrolls line by line and by page, inserts an image,
-saves and reopens a document. A second script (`dos/SCROLL.KEY`, 73
+saves and reopens a document. A second script (`4-TEXT/SCROLL.KEY`, 73
 checks) scrolls line by line through the whole document and back, pages,
 types new lines at the bottom of the window and joins them again, and
 jumps to both ends. It includes 5 rebases. Each check also compares the
 CRTC start address read back from the card, and the status bar. All 74 pass in the preview and in DOSBox-X's
 Paradise emulation. The DOS dumps (assembly and Pascal) and the preview's are
-byte-identical, and so are the saved files. The script is `dos/TEST.KEY`; on the
+byte-identical, and so are the saved files. The script is `4-TEXT/TEST.KEY`; on the
 386, `CEGWRITE K=TEST.KEY > VERIFY.TXT` runs the same 74 checks against the real
 VRAM (it saves `T2.CGW`).
 
-The page test (`dos/PAGES.KEY` with `dos/PAGES.MD`, 10 checks) opens a
+The page test (`4-TEXT/PAGES.KEY` with `4-TEXT/PAGES.MD`, 10 checks) opens a
 3-page document. It turns the pages in the preview, prints to `DOC.PCL`, and
 types across a page break so that lines move to the next page and back. The
 preview screens and the PCL file are byte-identical between DOS and the
 preview build. A small Python renderer of the PCL subset, which was not
 committed, showed the pages as they should print.
 
-The spelling test (`dos/SPELL.KEY` with `dos/SPELL.MD`, 6 checks) types a
+The spelling test (`4-TEXT/SPELL.KEY` with `4-TEXT/SPELL.MD`, 6 checks) types a
 wrong word (one beep), then F10 skips one word, ignores one, replaces one
 from the list and adds one to `CEGWRITE.DIC`. It also switches the marks off
 and on. The dumps are byte-identical between DOS (leaves in EMS) and the
@@ -823,8 +994,8 @@ verdict and the suggestions for a word list. Its output on DOS, with EMS and
 without, is identical to that of the preview and of `SPTEST.PY`, which
 reads the dictionary in Python.
 
-The long-document test (`dos/BIG.KEY` with `dos/BIG.MD`, written by
-`make dos/BIG.MD` from `MKBIG.PY`, 29
+The long-document test (`4-TEXT/BIG.KEY` with `BIG.MD`, written by
+`make dos` from `MKBIG.PY`, 29
 checks) opens a 200 KB document of 87 pages, about eight windows' worth.
 It pages and scrolls through it, types in the middle and at the end,
 jumps with Ctrl+Home and Ctrl+End, previews and prints all 87 pages,
@@ -840,9 +1011,9 @@ justified, hyphenated document with `S=DE_DE.DCT` and replaces a word from
 the thesaurus. All runs are byte-identical between the preview and DOS,
 the DOS runs under LOADFIX with the 386's memory.
 
-**All tests on the 386: `dos/TSTWRITE.BAT`.** It runs all 37 test scripts
+**All tests on the 386: `4-TEXT/TSTWRITE.BAT`.** It runs all 37 test scripts
 in one go, from the CEGWRITE directory. The scripts and documents are in
-`dos/TST/`; `make dos/BIG.MD dos/TST/BIG.PGM dos/TST/SPH.GIF` writes the
+`4-TEXT/TST/`; `make dos` writes them into the package together with the
 generated inputs (`MKGIF.PY` writes the three GIFs of `GIF.MD`: 256 greys
 plain and interlaced, and 16 colours 640 wide with a transparent colour).
 `HL.MD` tests highlights: Alt+P on a selection and while typing, undo and
@@ -1055,41 +1226,47 @@ other demos are not affected).  In HELICEG key `G` switches between off,
 mild (the default) and full, kept in `HELICEG.GAM`; full matches the preview
 colours within a few levels but loses detail in dark gradients.
 
-## Building for DOS with Turbo Pascal 5.5 / 6.0
+## Building for DOS with Turbo Pascal 6.0
 
-Copy `*.PAS` and `*.INC` to the DOS machine, then:
-
-```dos
-TPC CEGDEMO.PAS
-TPC ACADCEG.PAS
-TPC MYSTIFY.PAS
-TPC FRACTAL.PAS
+```sh
+make dos
 ```
 
-`BUILD.BAT` compiles the demos in one step (also used for automated DOSBox builds).
+writes the package into `dos/`: every source with CRLF line ends in the
+same milestone folders (8.3 names), `BUILD.BAT` and `README.TXT` on top,
+and the generated test files CEGWRITE's `TSTWRITE.BAT` needs. Files the
+386 wrote into `dos/` stay. Copy it to the 386 and run:
+
+```dos
+BUILD          rem everything, a .LOG per program in its folder
+BUILD 3        rem only 3-COLOUR (1, 2, 3, 4)
+```
+
+`BUILD.BAT` calls `tpc /I..\COMMON` in each folder. The BGI programs
+(CEGDEMO, LINETEST, RAYTEST, MYSTIFY, WIRE3D) need `GRAPH.TPU` on the unit
+path (`TPC.CFG`) and `EGAVGA.BGI` in `C:\TP\BGI`. CEGWRITE needs the
+OpenSpellGEOS dictionaries copied into `4-TEXT`.
 
 Turbo Pascal does not define `FPC`, so `{$IFDEF FPC}` / `{$IFDEF FRONTLINUX}` blocks
 are skipped and `{$DEFINE HARDWARE}` is active.  `CEGMODE.INC` writes the three-hop
 `EDSUNCEG` handshake to ports `$03C7` / `$03C9` to activate the ADV714x chip, then
-emits raw blend codes directly to VRAM via BIOS INT 10h.
+writes pixels and blend codes straight into VRAM.
 
-Note: `{$MODE TP}` is absent from all source files (Turbo Pascal does not accept it).
-FPC compatibility mode is selected via `-Mtp` on the FPC command line instead.
 
 ### Hardware validation
 
 Both original Kalwa listings have been confirmed on a real PC with an ADV714x.
-Achim Kalwa's listings from c't 2/91 (Kasten 8–10) are not included
+Achim Kalwa's listings from c't 2/91 (boxes 8–10) are not included
 (copyright Heise); type them in from the magazine to build them.
-The reference captures are in `original_ct/`.
+The reference captures are in `captures/kalwa/`.
 
-**`CEG_DEMO.EXE`** (Kasten 8, Mode C anti-aliasing)
+**`CEG_DEMO.EXE`** (box 8, Mode C anti-aliasing)
 - The upper line (standard `Line()`) shows the Bresenham staircase
 - The lower line (`WriteHMix`) is visibly smooth — the ADV714x is interpolating
   between palette colours 7 (gray) and 0 (black) in real time per pixel
 - `BGIPath` must point to the directory containing `EGAVGA.BGI`
 
-**`EDP_DEMO.EXE`** (Kasten 9, Mode D + EDP dynamic palette reload)
+**`EDP_DEMO.EXE`** (box 9, Mode D + EDP dynamic palette reload)
 - Mode D+EDP activates correctly via the `EDSUNCEG` handshake
 - EDP escape code `$BF` followed by R/G/B/address bytes in VRAM causes the
   ADV714x DSP to reload the palette entry mid-scanline at DAC output speed
@@ -1177,7 +1354,7 @@ Any write to palette register 191 (`$BF`) immediately disables CEG.
 **Note on incorrect activation sequences circulating online:** Some sources describe
 a different sequence using `$03C8`/`$03C6` and mode bytes like `$A5`/`$5A`.
 This is **incorrect** — it does not match the Edsun ADV714x datasheet, the original
-Kalwa c't 2/91 source code (Kasten 10), or the validated hardware behaviour.
+Kalwa c't 2/91 source code (box 10), or the validated hardware behaviour.
 The three-hop `EDSUNCEG` handshake above is the only correct activation method.
 
 ### Mode D colour index layout (important — commonly mis-documented)
@@ -1190,7 +1367,7 @@ The three-hop `EDSUNCEG` handshake above is the only correct activation method.
 | 224–255 | Solid palette colours (continued) |
 
 Some sources incorrectly state "0–223 = solid, 224–255 = blend codes". This is wrong.
-The actual layout above comes directly from the c't 2/91 article (Kasten 5) and has
+The actual layout above comes directly from the c't 2/91 article (box 5) and has
 been validated on real ADV7146KN50 hardware.
 
 ### Software blend formulas (from Kalwa c't 2/91)
@@ -1210,6 +1387,7 @@ restores full speed.
 ## References
 
 - Achim Kalwa, *"Alles paletti — Mehr als 700 000 Farben auf VGA-Karte mit CEG-Chip"*,
+  ("All in the palette: more than 700 000 colours on a VGA card with the CEG chip"),
   c't 2/91, p. 270 — the primary technical reference (not included here: copyright Heise)
 - Matthew J. Ross, *"Northgate, Icon Feature Edsun Continuous Edge Graphics"*,
   PC Magazine, February 12, 1991, pp. 189–190 — the only known period product review

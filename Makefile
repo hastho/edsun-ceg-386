@@ -1,193 +1,182 @@
 # =============================================================================
-# Makefile - Edsun CEG Demo suite
+# Makefile - Edsun CEG on the 386, all four milestones
 #
-# Targets:
-#   all        - build all three demos for Linux (default)
-#   MYSTIFY    - Mystify bouncing-line CEG screensaver
-#   ACADCEG    - AutoCAD-style CAD drawing CEG demo
-#   CEGDEMO    - Full CEG showcase (lines, gradients, arc, cone)
-#   clean      - remove compiled outputs
+#   make            build every program for Linux (Free Pascal + ptcgraph)
+#   make CEGWRITE   build one program (the short name is enough)
+#   make dos        write the Turbo Pascal package for the 386 into dos/
+#   make clean      remove what the builds wrote
 #
-# Linux (WSL2) build uses Free Pascal + ptcgraph (X11 window).
-# Run the resulting binary directly; a 640x480 X11 window opens.
-#   DISPLAY must be set (e.g. export DISPLAY=:0).
+# Folders:
+#   COMMON/    the CEG core shared by all: CEGMODE.INC (modes, handshake,
+#              Linux emulation), CEGMODEC.INC, CEGRASTR.INC, CEGF8.INC
+#   1-START/   first steps (Sep 2026): CEGDEMO menu, TESTCEG, palette tests,
+#              SVGADIAG
+#   2-LINES/   anti-aliased lines: CEGTESTC/D measurements, MYSTIFY, WIRE3D,
+#              ACADCEG
+#   3-COLOUR/  "high colour" with Mode D: FRACTAL, RAYDEMO, COPPER, WALKER,
+#              SCROLLT, HELIT, HELICEG
+#   4-TEXT/    anti-aliased text: CEGTEXT, CEGTXTC, CEGTX640, CEGWRITE
 #
-# DOS / Turbo Pascal build:
-#   Copy the *.PAS and CEGMODE.INC files to the DOS machine and run:
-#     TPC MYSTIFY.PAS
-#     TPC ACADCEG.PAS
-#     TPC CEGDEMO.PAS
-#     TPC FRACTAL.PAS
-#   {$MODE TP} has been deliberately removed from all source files because
-#   Turbo Pascal does not recognise it and raises a compile error.
-#   FPC compatibility mode is selected via -Mtp on the command line instead.
-#   Turbo Pascal skips the {$IFDEF FPC} blocks, activates {$IFDEF HARDWARE},
-#   and writes directly to the ADV714x CEG-DSP-DAC hardware registers.
-#
-# Free Pascal cross-compile to DOS i386 (requires ppc386 cross-compiler):
-#   fpc -Ti86 -Tgos -Pi386 MYSTIFY.PAS   (not available in this installation)
+# Each program builds and runs inside its own folder, so it finds its data
+# files there (fonts, images, dictionaries).  -Mtp selects Turbo Pascal
+# mode (TP itself does not know {$MODE TP}); -Fi../COMMON finds the shared
+# include files.  On DOS, BUILD.BAT does the same with tpc /I..\COMMON.
 # =============================================================================
 
-FPC     := fpc
-# -Mtp  Turbo Pascal compatibility mode (replaces {$MODE TP} which TP itself
-#        does not understand, so the directive is kept out of the source files)
-# -O2   optimise
-# -Sg   allow LABEL/GOTO (used nowhere currently, but period-authentic)
-FPCFLAGS := -O2 -Sg -Mtp
+FPC      := fpc
+FPCFLAGS := -O2 -Sg -Mtp -Fi../COMMON
 
-SOURCES := MYSTIFY.PAS ACADCEG.PAS CEGDEMO.PAS FRACTAL.PAS LINETEST.PAS RAYTEST.PAS WIRE3D.PAS TESTCEG.PAS BYTEORDER.PAS RAYDEMO.PAS CEGTEXT.PAS CEGTESTC.PAS CEGTESTD.PAS CEGTXTC.PAS COPPER.PAS WALKER.PAS SCROLLT.PAS HELIT.PAS HELICEG.PAS
-BINS    := MYSTIFY ACADCEG CEGDEMO FRACTAL LINETEST RAYTEST WIRE3D TESTCEG BYTEORDER RAYDEMO CEGTEXT CEGTESTC CEGTESTD CEGTXTC COPPER WALKER SCROLLT HELIT HELICEG FRAC640 CEGTX640 CEGWRITE
+PROGS := CEGDEMO TESTCEG CEGTEST LINETEST RAYTEST BYTEORDER CEGTESTC CEGTESTD MYSTIFY WIRE3D ACADCEG FRACTAL FRAC640 RAYDEMO COPPER WALKER SCROLLT HELIT HELICEG CEGTEXT CEGTXTC CEGTX640 CEGWRITE SPTEST
 
-.PHONY: all clean
+.PHONY: all clean dos $(PROGS)
 
-all: $(BINS)
+# FRACTAL and FRAC640, CEGWRITE and SPTEST share object files: one at a time
+.NOTPARALLEL:
 
-MYSTIFY: MYSTIFY.PAS CEGMODE.INC
-	$(FPC) $(FPCFLAGS) MYSTIFY.PAS
+all: $(PROGS)
 
-ACADCEG: ACADCEG.PAS CEGMODE.INC CEGMODEC.INC CEGF8.INC
-	$(FPC) $(FPCFLAGS) ACADCEG.PAS
+CEGDEMO: 1-START/CEGDEMO
+1-START/CEGDEMO: 1-START/CEGDEMO.PAS COMMON/CEGMODE.INC
+	cd 1-START && $(FPC) $(FPCFLAGS) CEGDEMO.PAS
 
-CEGDEMO: CEGDEMO.PAS CEGMODE.INC
-	$(FPC) $(FPCFLAGS) CEGDEMO.PAS
+TESTCEG: 1-START/TESTCEG
+1-START/TESTCEG: 1-START/TESTCEG.PAS COMMON/CEGMODE.INC
+	cd 1-START && $(FPC) $(FPCFLAGS) TESTCEG.PAS
 
-FRACTAL: FRACTAL.PAS CEGMODE.INC CEGRASTR.INC
-	$(FPC) $(FPCFLAGS) FRACTAL.PAS
+CEGTEST: 1-START/CEGTEST
+1-START/CEGTEST: 1-START/CEGTEST.PAS COMMON/CEGMODE.INC
+	cd 1-START && $(FPC) $(FPCFLAGS) CEGTEST.PAS
 
-# Hinted AA text, 16 colours, 640x480x256 (needs CEGGLYPH.FNT)
-CEGTX640: CEGTX640.PAS CEGMODE.INC CEGRASTR.INC CEGGLYPH.FNT
-	$(FPC) $(FPCFLAGS) CEGTX640.PAS
+LINETEST: 1-START/LINETEST
+1-START/LINETEST: 1-START/LINETEST.PAS COMMON/CEGMODE.INC
+	cd 1-START && $(FPC) $(FPCFLAGS) LINETEST.PAS
 
-CEGWRITE: CEGWRITE.PAS CEGWBASE.PAS CEGWDOC.PAS CEGVID.PAS CEGWDEF.INC CEGMD.PAS CEGEMS.PAS CEGPRN.PAS CEGSPELL.PAS CEGSTORE.PAS CEGGIF.PAS CEGMODE.INC CEGRASTR.INC CEGWRITE.FNT CEGWRITE.PCF SPHERES.PGM
-	$(FPC) $(FPCFLAGS) CEGWRITE.PAS
+RAYTEST: 1-START/RAYTEST
+1-START/RAYTEST: 1-START/RAYTEST.PAS COMMON/CEGMODE.INC
+	cd 1-START && $(FPC) $(FPCFLAGS) RAYTEST.PAS
 
-CEGWRITE.FNT: MKGLYPH.PY
-	python3 MKGLYPH.PY wp
+BYTEORDER: 1-START/BYTEORDER
+1-START/BYTEORDER: 1-START/BYTEORDER.PAS COMMON/CEGMODE.INC
+	cd 1-START && $(FPC) $(FPCFLAGS) BYTEORDER.PAS
 
-# The spelling dictionary is not in this repository: it comes from an
-# OpenSpellGEOS release (OLX1 format; word lists under their own
-# licences, see NOTICES.TXT there).  make EN_GB.DCT, EN_US.DCT or DE_DE.DCT;
-# make EN_GB.HYP for hyphenation.
+CEGTESTC: 2-LINES/CEGTESTC
+2-LINES/CEGTESTC: 2-LINES/CEGTESTC.PAS COMMON/CEGMODE.INC COMMON/CEGMODEC.INC
+	cd 2-LINES && $(FPC) $(FPCFLAGS) CEGTESTC.PAS
+
+CEGTESTD: 2-LINES/CEGTESTD
+2-LINES/CEGTESTD: 2-LINES/CEGTESTD.PAS COMMON/CEGMODE.INC
+	cd 2-LINES && $(FPC) $(FPCFLAGS) CEGTESTD.PAS
+
+MYSTIFY: 2-LINES/MYSTIFY
+2-LINES/MYSTIFY: 2-LINES/MYSTIFY.PAS COMMON/CEGMODE.INC
+	cd 2-LINES && $(FPC) $(FPCFLAGS) MYSTIFY.PAS
+
+WIRE3D: 2-LINES/WIRE3D
+2-LINES/WIRE3D: 2-LINES/WIRE3D.PAS COMMON/CEGMODE.INC COMMON/CEGMODEC.INC
+	cd 2-LINES && $(FPC) $(FPCFLAGS) WIRE3D.PAS
+
+ACADCEG: 2-LINES/ACADCEG
+2-LINES/ACADCEG: 2-LINES/ACADCEG.PAS COMMON/CEGMODE.INC COMMON/CEGMODEC.INC COMMON/CEGF8.INC
+	cd 2-LINES && $(FPC) $(FPCFLAGS) ACADCEG.PAS
+
+FRACTAL: 3-COLOUR/FRACTAL
+3-COLOUR/FRACTAL: 3-COLOUR/FRACTAL.PAS COMMON/CEGMODE.INC COMMON/CEGRASTR.INC
+	cd 3-COLOUR && $(FPC) $(FPCFLAGS) FRACTAL.PAS
+
+FRAC640: 3-COLOUR/FRAC640
+3-COLOUR/FRAC640: 3-COLOUR/FRACTAL.PAS COMMON/CEGMODE.INC COMMON/CEGRASTR.INC
+	cd 3-COLOUR && $(FPC) $(FPCFLAGS) -dCEG_SVGA -oFRAC640 FRACTAL.PAS
+
+RAYDEMO: 3-COLOUR/RAYDEMO
+3-COLOUR/RAYDEMO: 3-COLOUR/RAYDEMO.PAS COMMON/CEGMODE.INC COMMON/CEGRASTR.INC
+	cd 3-COLOUR && $(FPC) $(FPCFLAGS) RAYDEMO.PAS
+
+COPPER: 3-COLOUR/COPPER
+3-COLOUR/COPPER: 3-COLOUR/COPPER.PAS COMMON/CEGMODE.INC COMMON/CEGRASTR.INC
+	cd 3-COLOUR && $(FPC) $(FPCFLAGS) COPPER.PAS
+
+WALKER: 3-COLOUR/WALKER
+3-COLOUR/WALKER: 3-COLOUR/WALKER.PAS COMMON/CEGMODE.INC COMMON/CEGRASTR.INC
+	cd 3-COLOUR && $(FPC) $(FPCFLAGS) WALKER.PAS
+
+SCROLLT: 3-COLOUR/SCROLLT
+3-COLOUR/SCROLLT: 3-COLOUR/SCROLLT.PAS COMMON/CEGMODE.INC COMMON/CEGRASTR.INC
+	cd 3-COLOUR && $(FPC) $(FPCFLAGS) SCROLLT.PAS
+
+HELIT: 3-COLOUR/HELIT
+3-COLOUR/HELIT: 3-COLOUR/HELIT.PAS COMMON/CEGMODE.INC COMMON/CEGRASTR.INC
+	cd 3-COLOUR && $(FPC) $(FPCFLAGS) HELIT.PAS
+
+HELICEG: 3-COLOUR/HELICEG
+3-COLOUR/HELICEG: 3-COLOUR/HELICEG.PAS COMMON/CEGMODE.INC COMMON/CEGRASTR.INC COMMON/CEGF8.INC 3-COLOUR/HELISND.INC
+	cd 3-COLOUR && $(FPC) $(FPCFLAGS) HELICEG.PAS
+
+CEGTEXT: 4-TEXT/CEGTEXT
+4-TEXT/CEGTEXT: 4-TEXT/CEGTEXT.PAS COMMON/CEGMODE.INC 4-TEXT/CEGFONT.INC
+	cd 4-TEXT && $(FPC) $(FPCFLAGS) CEGTEXT.PAS
+
+CEGTXTC: 4-TEXT/CEGTXTC
+4-TEXT/CEGTXTC: 4-TEXT/CEGTXTC.PAS COMMON/CEGMODE.INC COMMON/CEGMODEC.INC 4-TEXT/CEGOUTL.INC 4-TEXT/CEGFONT.INC
+	cd 4-TEXT && $(FPC) $(FPCFLAGS) CEGTXTC.PAS
+
+CEGTX640: 4-TEXT/CEGTX640
+4-TEXT/CEGTX640: 4-TEXT/CEGTX640.PAS COMMON/CEGMODE.INC COMMON/CEGRASTR.INC 4-TEXT/CEGGLYPH.FNT
+	cd 4-TEXT && $(FPC) $(FPCFLAGS) CEGTX640.PAS
+
+CEGWRITE: 4-TEXT/CEGWRITE
+4-TEXT/CEGWRITE: 4-TEXT/CEGWRITE.PAS 4-TEXT/CEGWBASE.PAS 4-TEXT/CEGWDOC.PAS 4-TEXT/CEGVID.PAS 4-TEXT/CEGWDEF.INC 4-TEXT/CEGMD.PAS 4-TEXT/CEGEMS.PAS 4-TEXT/CEGPRN.PAS 4-TEXT/CEGSPELL.PAS 4-TEXT/CEGSTORE.PAS 4-TEXT/CEGGIF.PAS 4-TEXT/CEGOVR.PAS 4-TEXT/CEGWRITE.FNT 4-TEXT/CEGWRITE.PCF 4-TEXT/SPHERES.PGM COMMON/CEGMODE.INC COMMON/CEGRASTR.INC
+	cd 4-TEXT && $(FPC) $(FPCFLAGS) CEGWRITE.PAS
+
+SPTEST: 4-TEXT/SPTEST
+4-TEXT/SPTEST: 4-TEXT/SPTEST.PAS 4-TEXT/CEGSPELL.PAS 4-TEXT/CEGEMS.PAS
+	cd 4-TEXT && $(FPC) $(FPCFLAGS) SPTEST.PAS
+
+# ---------------------------------------------------------------------------
+# Generated data (python3; the font tools need fontTools / freetype-py)
+# ---------------------------------------------------------------------------
+COMMON/CEGF8.INC: COMMON/MKF8.PY
+	cd COMMON && python3 MKF8.PY
+
+4-TEXT/CEGFONT.INC: 4-TEXT/MKFONT.PY
+	cd 4-TEXT && python3 MKFONT.PY
+
+# CEGTX640's glyphs: DejaVu, hinted by FreeType's v35 interpreter
+4-TEXT/CEGGLYPH.FNT: 4-TEXT/MKGLYPH.PY
+	cd 4-TEXT && python3 MKGLYPH.PY
+
+4-TEXT/CEGWRITE.FNT: 4-TEXT/MKGLYPH.PY
+	cd 4-TEXT && python3 MKGLYPH.PY wp
+
+4-TEXT/CEGWRITE.PCF: 4-TEXT/MKPCL.PY
+	cd 4-TEXT && python3 MKPCL.PY
+
+4-TEXT/SPHERES.PGM: 4-TEXT/MKIMAGE.PY
+	cd 4-TEXT && python3 MKIMAGE.PY
+
+# The spelling dictionaries are not in this repository: they come from an
+# OpenSpellGEOS release (OLX1 format; word lists under their own licences,
+# see NOTICES.TXT there).  make 4-TEXT/EN_GB.DCT, 4-TEXT/DE_DE.HYP, ...
 OPENSPELL ?= ../OpenSpellGEOS
-EN_GB.DCT EN_US.DCT EN_GB.HYP EN_US.HYP EN_GB.THS EN_US.THS DE_DE.DCT DE_DE.HYP DE_DE.THS:
-	python3 -m zipfile -e $(OPENSPELL)/Dictionaries/$(basename $@).zip dct.tmp
-	mv dct.tmp/$@ . && rm -rf dct.tmp
+DICTS := $(foreach l,EN_GB EN_US DE_DE,$(foreach e,DCT HYP THS,4-TEXT/$(l).$(e)))
+$(DICTS):
+	python3 -m zipfile -e $(OPENSPELL)/Dictionaries/$(basename $(notdir $@)).zip dct.tmp
+	mv dct.tmp/$(notdir $@) 4-TEXT/ && rm -rf dct.tmp
 
-SPTEST: SPTEST.PAS CEGSPELL.PAS CEGEMS.PAS
-	$(FPC) $(FPCFLAGS) SPTEST.PAS
-
-CEGWRITE.PCF: MKPCL.PY
-	python3 MKPCL.PY
-
-SPHERES.PGM: MKIMAGE.PY
-	python3 MKIMAGE.PY
-
-# Glyph file: DejaVu, hinted by FreeType's v35 interpreter
-CEGGLYPH.FNT: MKGLYPH.PY
-	python3 MKGLYPH.PY
-
-# FRACTAL at 640x480x256 (WD90C00 mode $5F, bank switched)
-FRAC640: FRACTAL.PAS CEGMODE.INC CEGRASTR.INC
-	$(FPC) $(FPCFLAGS) -dCEG_SVGA -oFRAC640 FRACTAL.PAS
-
-LINETEST: LINETEST.PAS CEGMODE.INC
-	$(FPC) $(FPCFLAGS) LINETEST.PAS
-
-RAYTEST: RAYTEST.PAS CEGMODE.INC
-	$(FPC) $(FPCFLAGS) RAYTEST.PAS
-
-WIRE3D: WIRE3D.PAS CEGMODE.INC
-	$(FPC) $(FPCFLAGS) WIRE3D.PAS
-
-TESTCEG: TESTCEG.PAS CEGMODE.INC
-	$(FPC) $(FPCFLAGS) TESTCEG.PAS
-
-BYTEORDER: BYTEORDER.PAS CEGMODE.INC
-	$(FPC) $(FPCFLAGS) BYTEORDER.PAS
-
-RAYDEMO: RAYDEMO.PAS CEGMODE.INC CEGRASTR.INC
-	$(FPC) $(FPCFLAGS) RAYDEMO.PAS
-
-CEGTEXT: CEGTEXT.PAS CEGMODE.INC CEGFONT.INC
-	$(FPC) $(FPCFLAGS) CEGTEXT.PAS
-
-CEGTESTC: CEGTESTC.PAS CEGMODE.INC CEGMODEC.INC
-	$(FPC) $(FPCFLAGS) CEGTESTC.PAS
-
-CEGTESTD: CEGTESTD.PAS CEGMODE.INC
-	$(FPC) $(FPCFLAGS) CEGTESTD.PAS
-
-CEGTXTC: CEGTXTC.PAS CEGMODE.INC CEGMODEC.INC CEGOUTL.INC CEGFONT.INC
-	$(FPC) $(FPCFLAGS) CEGTXTC.PAS
-
-# Regenerate the outline font include (needs python3 + fontTools)
-CEGF8.INC: MKF8.PY
-	python3 MKF8.PY
-
-CEGFONT.INC: MKFONT.PY
-	python3 MKFONT.PY
+# ---------------------------------------------------------------------------
+# The DOS package: every source with CRLF line ends, one folder per
+# milestone (8.3 names), BUILD.BAT and README.TXT on top, and the test
+# files CEGWRITE's TSTWRITE.BAT needs.  Files the 386 wrote into dos/ stay.
+# ---------------------------------------------------------------------------
+dos:
+	tools/mkdos.sh
 
 clean:
-	rm -f $(BINS) *.o *.ppu
+	for d in 1-START 2-LINES 3-COLOUR 4-TEXT; do (cd $$d && rm -f *.o *.ppu); done
+	rm -f 1-START/CEGDEMO 1-START/TESTCEG 1-START/CEGTEST 1-START/LINETEST 1-START/RAYTEST 1-START/BYTEORDER
+	rm -f 2-LINES/CEGTESTC 2-LINES/CEGTESTD 2-LINES/MYSTIFY 2-LINES/WIRE3D 2-LINES/ACADCEG
+	rm -f 3-COLOUR/FRACTAL 3-COLOUR/FRAC640 3-COLOUR/RAYDEMO 3-COLOUR/COPPER 3-COLOUR/WALKER 3-COLOUR/SCROLLT 3-COLOUR/HELIT 3-COLOUR/HELICEG
+	rm -f 4-TEXT/CEGTEXT 4-TEXT/CEGTXTC 4-TEXT/CEGTX640 4-TEXT/CEGWRITE 4-TEXT/SPTEST
 
-# ---------------------------------------------------------------------------
-# Quick run targets (require DISPLAY to be set in WSL2)
-# ---------------------------------------------------------------------------
-run: CEGDEMO
-	./CEGDEMO
-
-run-cegdemo: CEGDEMO
-	./CEGDEMO
-
-run-acadceg: ACADCEG
-	./ACADCEG
-
-run-mystify: MYSTIFY
-	./MYSTIFY
-
-run-fractal: FRACTAL
-	./FRACTAL
-
-run-raytest: RAYTEST
-	./RAYTEST
-
-run-wire3d: WIRE3D
-	./WIRE3D
-
-run-testceg: TESTCEG
-	./TESTCEG
-
-run-cegtext: CEGTEXT
-	./CEGTEXT
-
-# Capture a demo's window to a PNG (uses runcapture.sh).
-# Usage: make capture BIN=./FRACTAL PNG=/tmp/opencode/f.png
-capture: $(BIN)
-	./runcapture.sh $(BIN) $(PNG)
-
-COPPER: COPPER.PAS CEGMODE.INC CEGRASTR.INC
-	$(FPC) $(FPCFLAGS) COPPER.PAS
-
-WALKER: WALKER.PAS CEGMODE.INC CEGRASTR.INC
-	$(FPC) $(FPCFLAGS) WALKER.PAS
-
-SCROLLT: SCROLLT.PAS CEGMODE.INC CEGRASTR.INC
-	$(FPC) $(FPCFLAGS) SCROLLT.PAS
-
-HELIT: HELIT.PAS CEGMODE.INC CEGRASTR.INC
-	$(FPC) $(FPCFLAGS) HELIT.PAS
-
-HELICEG: HELICEG.PAS CEGMODE.INC CEGRASTR.INC
-	$(FPC) $(FPCFLAGS) HELICEG.PAS
-
-dos/BIG.MD: MKBIG.PY
-	python3 MKBIG.PY > dos/BIG.MD
-
-# TSTWRITE.BAT's too-large image (1024x800)
-dos/TST/BIG.PGM: MKIMAGE.PY
-	python3 MKIMAGE.PY BIG
-	mv BIG.PGM dos/TST/BIG.PGM
-
-# TSTWRITE.BAT's GIF test images (SPH.GIF, SPHI.GIF, COL.GIF)
-dos/TST/SPH.GIF: MKGIF.PY SPHERES.PGM
-	python3 MKGIF.PY dos/TST
+# Capture a program's window to a PNG: make capture BIN=3-COLOUR/FRACTAL PNG=f.png
+capture:
+	cd $(dir $(BIN)) && $(CURDIR)/tools/runcapture.sh ./$(notdir $(BIN)) $(abspath $(PNG))
